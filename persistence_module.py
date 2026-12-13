@@ -1,5 +1,5 @@
 import json
-from typing import List
+from typing import List, Dict
 
 class SecurityFinding:
     def __init__(self, file_path: str, finding_type: str, severity: str, message: str, match_value: str, timestamp: str):
@@ -20,18 +20,29 @@ class SecurityFinding:
             "timestamp": self.timestamp
         }
 
-def load_findings_from_file(filename: str = "findings_log.json") -> List[SecurityFinding]:
+def load_findings_from_file(filename: str = "findings_log.json") -> Dict[str, List[SecurityFinding]]:
     try:
         with open(filename, 'r') as f:
             data = json.load(f)
-            return [SecurityFinding(**item) for item in data]
+            return {pid: [SecurityFinding(**item) for item in findings] for pid, findings in data.items()}
     except FileNotFoundError:
-        return []
+        return {}
     except json.JSONDecodeError:
-        return []
+        return {}
 
-def save_findings_to_file(findings: List[SecurityFinding], filename: str = "findings_log.json"):
-    data_to_save = [finding.to_dict() for finding in findings]
+def save_findings_to_file(project_id: str, findings: List[SecurityFinding], filename: str = "findings_log.json"):
+    """Saves findings for a specific project ID."""
+    
+    # Load existing data
+    all_data = load_findings_from_file(filename)
+    
+    # Update or initialize the list for this project ID
+    if project_id not in all_data:
+        all_data[project_id] = []
+        
+    all_data[project_id].extend([finding.to_dict() for finding in findings])
+    
+    # Save the entire dictionary back to the file
     with open(filename, 'w') as f:
-        json.dump(data_to_save, f, indent=4)
-    print(f"SUCCESS: Successfully saved {len(findings)} findings to '{filename}'")
+        json.dump(all_data, f, indent=4)
+    print(f"SUCCESS: Saved {len(findings)} findings for Project ID: {project_id}")

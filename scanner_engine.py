@@ -35,6 +35,41 @@ def secrets_scanner(file_path: str, pattern: str) -> List[SecurityFinding]:
         
     return findings
 
-def run_repository_scan(project_path: str, secret_pattern: str) -> List[SecurityFinding]:
-    # This function is mocked to simulate the repository interaction for the dashboard demo
-    return []
+def run_multi_project_scan(projects: List[Dict[str, str]], secret_pattern: str) -> Dict[str, List[SecurityFinding]]:
+    """
+    Scans a list of projects.
+    Projects format: [{'id': 'proj_id_1', 'path': './path/to/repo'}, ...]
+    Returns a dictionary where keys are project IDs and values are lists of findings.
+    """
+    all_results: Dict[str, List[SecurityFinding]] = {}
+
+    for project in projects:
+        project_id = project['id']
+        project_path = project['path']
+        print(f"\n--- Scanning Project: {project_id} at {project_path} ---")
+        
+        findings = []
+        try:
+            # --- SIMULATION: This is where the real git clone/scan logic would go ---
+            # In a real scenario, you would execute: git clone <url> <project_path>
+            
+            # Mocking findings for demonstration
+            if project_path == "./sample_code":
+                # Simulate finding a secret in the project
+                findings.append(SecurityFinding(
+                    file_path="config_A.yaml",
+                    finding_type="Secrets",
+                    severity="HIGH",
+                    message="New secret detected! (Change detected).",
+                    match_value="new_secret_456",
+                    timestamp=datetime.now().isoformat()
+                ))
+            
+            all_results[project_id] = findings
+            print(f"✅ Scan for {project_id} complete. Found {len(findings)} finding(s).")
+
+        except Exception as e:
+            print(f"❌ Error scanning project {project_id}: {e}")
+            all_results[project_id] = []
+            
+    return all_results
