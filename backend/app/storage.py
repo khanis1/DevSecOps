@@ -1,0 +1,61 @@
+"""SQLite persistence for scan runs and normalized findings."""
+from __future__ import annotations
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+DB_PATH = Path(os.getenv("DATABASE_PATH", "/data/devsecops.db"))
+
+def connection():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(DB_PATH, timeout=20)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA busy_timeout=20000")
+    return db
+
+@contextmanager
+def session():
+    db = connection()
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+def initialize():
+    with session() as db:
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS scans(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, revision TEXT,
+          created_at TEXT NOT NULL, status TEXT NOT NULL, results_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_scans_created ON scans(created_at DESC);
+        """)
+
+def save_scan(project: str, revision: str, status: str, results: list[dict]) -> int:
+    initialize()
+    with session() as db:
+        cursor = db.execute("INSERT INTO scans(project,revision,created_at,status,results_json) VALUES(?,?,?,?,?)",
+            (project, revision, datetime.now(timezone.utc).isoformat(), status, json.dumps(results)))
+        return int(cursor.lastrowid)
+
+def list_scans(limit: int = 50) -> list[dict]:
+    initialize()
+    limit = max(1, min(int(limit), 200))
+    with session() as db:
+        rows = db.execute("SELECT id,project,revision,created_at,status FROM scans ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+def get_scan(scan_id: int) -> dict | None:
+    initialize()
+    with session() as db:
+        row = db.execute("SELECT * FROM scans WHERE id=?", (scan_id,)).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["results"] = json.loads(result.pop("results_json"))
+        return result

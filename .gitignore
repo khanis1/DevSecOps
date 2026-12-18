@@ -9,3 +9,8 @@ venv/
 *.sqlite3
 .pytest_cache/
 .streamlit/secrets.toml
+
+# Local workspaces and runtime data
+workspace/*
+!workspace/.gitkeep
+data/
