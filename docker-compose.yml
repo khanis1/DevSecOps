@@ -1,0 +1,40 @@
+services:
+  api:
+    build:
+      context: ./backend
+    environment:
+      SCAN_WORKSPACE: /workspace
+      GIT_ALLOWED_HOSTS: ${GIT_ALLOWED_HOSTS:-github.com,gitlab.com,bitbucket.org}
+      DATABASE_PATH: /data/devsecops.db
+      CORS_ORIGINS: http://localhost:5173
+      DAST_ALLOWED_HOSTS: ${DAST_ALLOWED_HOSTS:-}
+      DAST_ACTIVE_ENABLED: ${DAST_ACTIVE_ENABLED:-false}
+      ZAP_API_URL: http://zap:8080
+      ZAP_API_KEY: ${ZAP_API_KEY:?Set ZAP_API_KEY in .env}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    volumes:
+      - ./workspace:/workspace:ro
+      - sentinel-data:/data
+    ports:
+      - "8000:8000"
+    depends_on:
+      - zap
+    restart: unless-stopped
+  zap:
+    image: ghcr.io/zaproxy/zaproxy:stable
+    command: ["zap.sh", "-daemon", "-host", "0.0.0.0", "-port", "8080", "-config", "api.key=${ZAP_API_KEY:?Set ZAP_API_KEY in .env}", "-config", "api.addrs.addr.name=.*", "-config", "api.addrs.addr.regex=true"]
+    expose:
+      - "8080"
+    restart: unless-stopped
+  dashboard:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+volumes:
+  sentinel-data:

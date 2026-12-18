@@ -1,73 +1,99 @@
-# DevSecOps Security Platform
+# Sentinel · Advanced DevSecOps Platform
 
-A Streamlit MVP for scanning Git repositories for selected hardcoded-secret patterns, tracking finding changes across scans, persisting scan history, and exporting PDF reports.
+Sentinel is a security-operations workbench that orchestrates established scanning engines and consolidates their evidence. It is designed as a starting point for an enterprise DevSecOps product—not as a claim of feature parity with commercial Snyk or CodeRabbit offerings.
 
-## Capabilities
+## Integrated security engines
 
-- Clone repositories over HTTPS or SSH from an allowlisted Git host.
-- Scan repository files for selected AWS key, private-key header, API-token, and password-assignment patterns.
-- Redact matched values in findings and reports.
-- Generate deterministic finding fingerprints and classify findings as **new**, **resolved**, or **unchanged**.
-- Store immutable scan snapshots and project history in SQLite.
-- Export an actual PDF change report.
-- Run automated tests with pytest.
+| Capability | Engine | Coverage |
+|---|---|---|
+| SAST | Semgrep | Static source-code security rules |
+| SCA | Trivy | Dependency CVEs and vulnerable package versions |
+| Secrets | Gitleaks + Trivy | Credential and secret detection; secret values are excluded from stored findings |
+| IaC | Trivy | Infrastructure and configuration misconfiguration checks |
+| DAST | OWASP ZAP | Passive baseline testing against explicitly allowlisted public web targets |
+| Code quality | Ruff + Radon | Python linting, cyclomatic complexity and maintainability index |
+| Pull-request review | CodeRabbit GitHub App | Read CodeRabbit review summaries and inline PR comments |
 
-## Requirements
+The platform normalizes scanner output, records scan history in SQLite, and generates detailed multi-section PDF assessments plus SARIF 2.1.0 exports for compatible code-scanning workflows. Scanner errors are shown as failed/partial coverage, never as a clean result.
 
-- Python 3.10+
-- Git 2.30+
-- Network access and suitable credentials for private repositories (SSH key or Git credential helper).
+## Architecture
 
-## Install and run
+- `backend/`: FastAPI control plane, scanner adapters, SQLite persistence, GitHub review ingestion and PDF reporting.
+- `frontend/`: React/Vite responsive security dashboard.
+- `docker-compose.yml`: local development services, including OWASP ZAP.
+- `workspace/`: local mount point for repositories to scan. Do not commit application source code or secrets into this folder.
+
+## Start locally
+
+Prerequisites: Docker Engine, Docker Compose, and network access to download the scanner images/binaries.
 
 ```bash
-python -m venv .venv
-# Windows: .venv\\Scripts\\activate
-# Linux/macOS: source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-streamlit run dashboard.py
+mkdir -p workspace
+cp .env.example .env
+# Edit .env and set a unique, long ZAP_API_KEY; set DAST_ALLOWED_HOSTS only to approved hosts.
+docker compose up --build
 ```
 
-Open the Streamlit URL shown in the terminal, enter a repository URL, and run a scan.
+- Dashboard: http://localhost:5173
+- API: http://localhost:8000
+- OpenAPI documentation: http://localhost:8000/docs
 
-## Tests
+You can either paste an HTTPS/SSH repository URL in the dashboard for a managed clone, or place a local checkout in `workspace/` and provide its container path, for example `/workspace/my-project`. Remote Git hosts are restricted by `GIT_ALLOWED_HOSTS` (default: github.com, gitlab.com, bitbucket.org). Remote scans clone the complete history so Gitleaks can inspect historical commits; large repositories may take longer. For private GitHub repositories, set `GITHUB_TOKEN` to a fine-grained token with repository contents read access. The same token can be used to read CodeRabbit PR review comments.
+
+The backend image installs Semgrep, Gitleaks, Trivy, Ruff and Radon. OWASP ZAP runs as a separate service. The API container is not given access to the Docker socket.
+
+## DAST authorization and network safety
+
+Set `DAST_ALLOWED_HOSTS` to a comma-separated list of explicitly approved public hostnames. The DAST adapter rejects targets outside this list and blocks targets resolving to private, loopback or link-local addresses. The default integration uses ZAP passive baseline checks. Active scans are available only when `DAST_ACTIVE_ENABLED=true` is set by the platform operator and the requester confirms written authorization and an approved test window. Active testing can affect target behavior and must be limited to approved staging assets.
+
+Only test systems for which you have written authorization. Use staging, a defined test window, and an approved rollback plan. DNS validation in the application is not a substitute for network-level egress controls; production deployments must firewall the ZAP worker so it can reach only approved targets.
+
+Set a non-default `ZAP_API_KEY` in the deployment environment. Do not expose the ZAP daemon API publicly.
+
+## CodeRabbit integration
+
+Install the official CodeRabbit GitHub App on repositories whose pull requests should be reviewed. Set `GITHUB_TOKEN` to a fine-grained token with read access to pull requests and review comments. The dashboard can then ingest CodeRabbit-authored reviews and inline comments by specifying `owner/repository/number`.
+
+This is an integration with CodeRabbit's GitHub review output. It does not reimplement or claim equivalence with CodeRabbit's proprietary AI reviewer.
+
+## API endpoints
+
+- `GET /health` — service health.
+- `GET /api/v1/scanners` — scanner catalogue.
+- `POST /api/v1/scans/repository` — run repository scanners against a mounted workspace directory.
+- `POST /api/v1/scans/dast` — run a ZAP passive baseline scan against an allowlisted URL.
+- `GET /api/v1/scans` and `GET /api/v1/scans/{id}` — scan history and evidence.
+- `GET /api/v1/reviews/github/{owner}/{repo}/{number}` — retrieve PR reviews and CodeRabbit comments.
+- `GET /api/v1/reports/{id}.pdf` — generate a multi-section PDF assessment.\n- `GET /api/v1/reports/{id}.sarif` — export SARIF 2.1.0 for compatible code-scanning systems.
+
+## Tests and build
 
 ```bash
-python -m pip install -r requirements-dev.txt
+cd backend
+python -m pip install -r requirements.txt
 python -m pytest -q
 ```
 
-## Git host allowlist
-
-By default, the scanner accepts `github.com`, `gitlab.com`, and `bitbucket.org`. To add approved self-hosted Git hosts, set `DEVSECOPS_ALLOWED_GIT_HOSTS` to a comma-separated list of hostnames before starting Streamlit, for example:
-
 ```bash
-DEVSECOPS_ALLOWED_GIT_HOSTS=github.com,gitlab.com,git.internal.example streamlit run dashboard.py
+cd frontend
+npm install
+npm run build
 ```
 
-Do not embed credentials or access tokens in repository URLs. Configure an SSH key or a Git credential helper on the machine running the dashboard.
+GitHub Actions validates backend tests, frontend compilation, and both container builds.
 
-## Data
+## Important production requirements
 
-- SQLite database: `devsecops.db` in the current working directory.
-- Database files and local secrets are excluded from Git.
-- Repositories are cloned into temporary directories and removed after each scan.
+This branch is an advanced integration foundation, not yet a production-ready multi-tenant SaaS. Before exposing it to users, implement:
+1. SSO/OIDC authentication and role-based authorization.
+2. Tenant and project-level isolation.
+3. Asynchronous scan queue, worker concurrency limits, cancellation and timeouts.
+4. GitHub App/OAuth installation flow instead of shared personal tokens.
+5. Managed PostgreSQL, object storage for immutable scan artifacts, and audit events.
+6. Scanner image signature verification, pinned rulesets and reproducible versions.
+7. Network egress policy for DAST, repository allowlisting, and SSRF defenses.
+8. Finding triage, ownership, SLA, exception expiry, suppression and remediation workflows.
+9. SBOM retention, license policy, reachability analysis, and SARIF export.
+10. A security review and operational load test before production deployment.
 
-## Security scope and production caveats
-
-This is a lightweight secret-pattern scanner, not a complete SAST/SCA/container/IaC security platform. Pattern matching can produce false positives and false negatives. Add and enforce dedicated tools such as Gitleaks, Semgrep, and Trivy in CI for broader coverage.
-
-Before exposing this app to untrusted users or the public internet, add authentication and authorization, per-user project access controls, rate limits, scan concurrency/resource limits, audit logging, and a managed database/secrets solution. The Git-host allowlist is a defense-in-depth control, not a substitute for network egress restrictions. SSH scans use the host's configured SSH identity.
-
-## Project structure
-
-```text
-dashboard.py              Streamlit user interface
-scanner_engine.py         Git validation, cloning, secret detection, comparison
-storage.py                SQLite scan history and snapshots
-report_generator.py       PDF report generation
-requirements.txt          Runtime dependencies
-requirements-dev.txt      Test dependencies
-tests/                    Automated tests
-```
+Commercial products provide additional proprietary vulnerability intelligence, exploitability analysis, reachability, policy engines, and workflow features. This project uses open-source engines and should not be represented as feature-equivalent to those services.
