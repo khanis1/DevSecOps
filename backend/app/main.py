@@ -63,7 +63,7 @@ def _clone_repository(repository_url: str, branch_name: str | None, destination:
     github_token = os.getenv("GITHUB_TOKEN") if host == "github.com" else None
     if gitlab_token:
         env.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{gitlab_url}/.extraheader",
-                    "GIT_CONFIG_VALUE_0": f"PRIVATE-TOKEN: {gitlab_token}"})
+                    "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + base64.b64encode(("oauth2:" + gitlab_token).encode()).decode()})
     elif github_token:
         auth = base64.b64encode(f"x-access-token:{github_token}".encode()).decode()
         env.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
@@ -103,6 +103,7 @@ class IntegrationSettingsRequest(BaseModel):
     git_allowed_hosts: list[str] | None = None
     dast_target_url: str | None = Field(default=None, max_length=2048)
     dast_allowed_hosts: list[str] | None = None
+    dast_allow_private_targets: bool | None = None
 
 @app.put("/api/v1/settings")
 def write_settings(request: IntegrationSettingsRequest):
