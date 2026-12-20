@@ -23,7 +23,7 @@ app = FastAPI(title="Sentinel DevSecOps API", version="2.1.0",
               description="Unified SAST, SCA, secrets, DAST, quality and pull-request review orchestration.")
 origins = [x.strip() for x in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if x.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
-                   allow_methods=["GET", "POST"], allow_headers=["*"])
+                   allow_methods=["GET", "POST", "PUT"], allow_headers=["*"])
 
 class RepoScanRequest(BaseModel):
     repository_path: str | None = Field(default=None, max_length=500)
@@ -34,7 +34,7 @@ class RepoScanRequest(BaseModel):
 def _validate_git_url(value: str) -> str:
     value = value.strip()
     allowed = integration_settings.allowed_git_hosts()
-    scp = re.fullmatch(r"git@([A-Za-z0-9.-]+):([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?)", value)
+    scp = re.fullmatch(r"git@([A-Za-z0-9.-]+):([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)", value)
     if scp:
         if scp.group(1).lower() not in allowed:
             raise HTTPException(status_code=400, detail="Git host is not allowlisted.")
@@ -44,7 +44,7 @@ def _validate_git_url(value: str) -> str:
         raise HTTPException(status_code=400, detail="Use an HTTPS or SSH URL from an allowlisted Git host.")
     if parsed.username or parsed.password or parsed.port not in (None, 443) or parsed.query or parsed.fragment:
         raise HTTPException(status_code=400, detail="Embedded credentials, custom ports, query strings and fragments are not allowed.")
-    if not re.fullmatch(r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?/?", parsed.path):
+    if not re.fullmatch(r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+(?:\.git)?/?", parsed.path):
         raise HTTPException(status_code=400, detail="Repository URL must identify owner and repository.")
     return value
 
