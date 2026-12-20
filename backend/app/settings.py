@@ -49,6 +49,8 @@ def _connect():
     return db
 
 def _load():
+    if not DB_PATH.exists():
+        return _defaults()
     with _connect() as db:
         row = db.execute("SELECT payload FROM app_settings WHERE id=1").fetchone()
     if not row:
