@@ -18,6 +18,7 @@ DEFAULTS = {
     "gitlab_token": "",
     "git_allowed_hosts": [x.strip().lower() for x in os.getenv("GIT_ALLOWED_HOSTS", "github.com,gitlab.com,bitbucket.org").split(",") if x.strip()],
     "dast_target_url": "",
+    "dast_allow_private_targets": False,
     "dast_allowed_hosts": [x.strip().lower() for x in os.getenv("DAST_ALLOWED_HOSTS", "").split(",") if x.strip()],
 }
 
@@ -55,6 +56,7 @@ def get_settings():
         "gitlab_token_configured": bool(data["gitlab_token"]),
         "git_allowed_hosts": data["git_allowed_hosts"],
         "dast_target_url": data["dast_target_url"],
+        "dast_allow_private_targets": bool(data.get("dast_allow_private_targets", False)),
         "dast_allowed_hosts": data["dast_allowed_hosts"],
     }
 
@@ -84,6 +86,8 @@ def update_settings(payload: dict):
                 if host not in cleaned:
                     cleaned.append(host)
             data[key] = cleaned
+    if "dast_allow_private_targets" in payload:
+        data["dast_allow_private_targets"] = bool(payload["dast_allow_private_targets"])
     if "dast_target_url" in payload:
         target = payload["dast_target_url"].strip()
         if target:
@@ -103,6 +107,9 @@ def allowed_git_hosts():
 
 def allowed_dast_hosts():
     return set(_load()["dast_allowed_hosts"])
+
+def dast_private_targets_enabled():
+    return bool(_load().get("dast_allow_private_targets", False))
 
 def gitlab_credentials_for_host(host: str):
     data = _load()
