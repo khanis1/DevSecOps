@@ -97,3 +97,18 @@ This branch is an advanced integration foundation, not yet a production-ready mu
 10. A security review and operational load test before production deployment.
 
 Commercial products provide additional proprietary vulnerability intelligence, exploitability analysis, reachability, policy engines, and workflow features. This project uses open-source engines and should not be represented as feature-equivalent to those services.
+
+
+## Runtime integration settings
+
+Open **Settings** in the dashboard to configure a GitLab instance URL, a GitLab access token, repository host allowlists, and the default DAST server URL / DAST hostname allowlist. GitLab tokens are encrypted in the SQLite settings store and are never returned by the settings API. Use a GitLab token with the minimum required repository read permissions.
+
+Before first startup, generate a persistent Fernet encryption key and place it in `.env` as `SETTINGS_ENCRYPTION_KEY`:
+
+```bash
+python -c "import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"
+```
+
+Keep this key backed up securely. Losing it makes saved integration credentials unreadable. Do not commit `.env` or the key to source control.
+
+For private GitLab repositories, use an HTTPS clone URL and allowlist the exact GitLab hostname. DAST only accepts hosts explicitly listed in Settings. Private/internal DAST targets are blocked unless the operator explicitly enables the advanced private-network option; active DAST remains disabled unless enabled in the deployment environment and requires per-scan authorization confirmation.

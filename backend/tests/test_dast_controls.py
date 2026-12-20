@@ -13,3 +13,19 @@ def test_active_dast_is_disabled_by_operator_by_default(monkeypatch):
     with pytest.raises(HTTPException) as error:
         scan_dast(DastScanRequest(target_url='https://staging.example.com', mode='active', confirm_authorized=True))
     assert error.value.status_code == 403
+
+def test_private_dast_targets_require_explicit_opt_in(configured_settings, monkeypatch):
+    from app.scanners import validate_dast_target
+    cfg = configured_settings
+    cfg.update_settings({"dast_allowed_hosts": ["10.20.30.40"]})
+    with pytest.raises(ValueError, match="Private-network targets are blocked"):
+        validate_dast_target("https://10.20.30.40")
+    cfg.update_settings({"dast_allow_private_targets": True})
+    assert validate_dast_target("https://10.20.30.40") == "https://10.20.30.40"
+
+def test_loopback_is_blocked_even_with_private_opt_in(configured_settings):
+    from app.scanners import validate_dast_target
+    cfg = configured_settings
+    cfg.update_settings({"dast_allowed_hosts": ["127.0.0.1"], "dast_allow_private_targets": True})
+    with pytest.raises(ValueError, match="Loopback"):
+        validate_dast_target("http://127.0.0.1")

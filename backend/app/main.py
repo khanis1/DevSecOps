@@ -16,13 +16,14 @@ from .storage import initialize, save_scan, list_scans, get_scan
 from .reporting import build_security_report
 from .github_reviews import fetch_pull_request_reviews
 from .sarif import build_sarif
+from . import settings as integration_settings
 import json
 
 app = FastAPI(title="Sentinel DevSecOps API", version="2.1.0",
               description="Unified SAST, SCA, secrets, DAST, quality and pull-request review orchestration.")
 origins = [x.strip() for x in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if x.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
-                   allow_methods=["GET", "POST"], allow_headers=["*"])
+                   allow_methods=["GET", "POST", "PUT"], allow_headers=["*"])
 
 class RepoScanRequest(BaseModel):
     repository_path: str | None = Field(default=None, max_length=500)
@@ -32,8 +33,8 @@ class RepoScanRequest(BaseModel):
 
 def _validate_git_url(value: str) -> str:
     value = value.strip()
-    allowed = {x.strip().lower() for x in os.getenv("GIT_ALLOWED_HOSTS", "github.com,gitlab.com,bitbucket.org").split(",") if x.strip()}
-    scp = re.fullmatch(r"git@([A-Za-z0-9.-]+):([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?)", value)
+    allowed = integration_settings.allowed_git_hosts()
+    scp = re.fullmatch(r"git@([A-Za-z0-9.-]+):([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)", value)
     if scp:
         if scp.group(1).lower() not in allowed:
             raise HTTPException(status_code=400, detail="Git host is not allowlisted.")
@@ -43,7 +44,7 @@ def _validate_git_url(value: str) -> str:
         raise HTTPException(status_code=400, detail="Use an HTTPS or SSH URL from an allowlisted Git host.")
     if parsed.username or parsed.password or parsed.port not in (None, 443) or parsed.query or parsed.fragment:
         raise HTTPException(status_code=400, detail="Embedded credentials, custom ports, query strings and fragments are not allowed.")
-    if not re.fullmatch(r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?/?", parsed.path):
+    if not re.fullmatch(r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+(?:\.git)?/?", parsed.path):
         raise HTTPException(status_code=400, detail="Repository URL must identify owner and repository.")
     return value
 
@@ -56,14 +57,17 @@ def _clone_repository(repository_url: str, branch_name: str | None, destination:
         command += ["--branch", branch_name]
     command += [safe_url, str(destination)]
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "https:ssh"}
-    github_token = os.getenv("GITHUB_TOKEN")
-    if github_token and "github.com" in safe_url:
+    parsed_url = urlparse(safe_url.replace("git@", "https://", 1).replace(":", "/", 1) if safe_url.startswith("git@") else safe_url)
+    host = parsed_url.hostname or (re.match(r"git@([^:]+):", safe_url).group(1) if safe_url.startswith("git@") else "")
+    gitlab_url, gitlab_token = integration_settings.gitlab_credentials_for_host(host)
+    github_token = os.getenv("GITHUB_TOKEN") if host == "github.com" else None
+    if gitlab_token:
+        env.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{gitlab_url}/.extraheader",
+                    "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + base64.b64encode(("oauth2:" + gitlab_token).encode()).decode()})
+    elif github_token:
         auth = base64.b64encode(f"x-access-token:{github_token}".encode()).decode()
-        env.update({
-            "GIT_CONFIG_COUNT": "1",
-            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
-            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {auth}",
-        })
+        env.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+                    "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {auth}"})
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=180, check=False, env=env)
     except subprocess.TimeoutExpired as exc:
@@ -84,6 +88,36 @@ def startup():
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "sentinel-api"}
+
+@app.get("/api/v1/settings")
+def read_settings():
+    try:
+        return integration_settings.get_settings()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+class IntegrationSettingsRequest(BaseModel):
+    gitlab_url: str | None = Field(default=None, max_length=500)
+    gitlab_token: str | None = Field(default=None, max_length=4096)
+    clear_gitlab_token: bool = False
+    git_allowed_hosts: list[str] | None = None
+    dast_target_url: str | None = Field(default=None, max_length=2048)
+    dast_allowed_hosts: list[str] | None = None
+    dast_allow_private_targets: bool | None = None
+
+@app.put("/api/v1/settings")
+def write_settings(request: IntegrationSettingsRequest):
+    try:
+        return integration_settings.update_settings(request.model_dump(exclude_unset=True))
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@app.post("/api/v1/settings/test-gitlab")
+def verify_gitlab():
+    try:
+        return integration_settings.test_gitlab_connection()
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 @app.get("/api/v1/scanners")
 def scanners():

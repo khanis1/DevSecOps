@@ -161,14 +161,18 @@ def validate_dast_target(target):
     parsed=urlparse(target)
     if parsed.scheme not in {"http","https"} or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("DAST target must be a valid HTTP(S) URL without credentials.")
-    allowed={x.strip().lower() for x in os.getenv("DAST_ALLOWED_HOSTS","").split(",") if x.strip()}
+    from . import settings as integration_settings
+    allowed = integration_settings.allowed_dast_hosts()
     host=parsed.hostname.lower()
     if host not in allowed: raise ValueError("Target host is not in DAST_ALLOWED_HOSTS; written authorization and explicit allowlisting are required.")
     try: addresses={ipaddress.ip_address(host)}
     except ValueError:
         try: addresses={ipaddress.ip_address(x[4][0]) for x in socket.getaddrinfo(host,parsed.port or (443 if parsed.scheme=="https" else 80))}
         except OSError as e: raise ValueError("Target DNS resolution failed.") from e
-    if any(not a.is_global for a in addresses): raise ValueError("Private, loopback and link-local DAST targets are blocked.")
+    if any(a.is_loopback or a.is_link_local or a.is_unspecified or a.is_multicast for a in addresses):
+        raise ValueError("Loopback, link-local, unspecified and multicast DAST targets are always blocked.")
+    if any(not a.is_global for a in addresses) and not integration_settings.dast_private_targets_enabled():
+        raise ValueError("Private-network targets are blocked. Enable the explicit private-network DAST option only for an authorized internal asset.")
     return target
 
 def run_zap_baseline(target, active=False):
