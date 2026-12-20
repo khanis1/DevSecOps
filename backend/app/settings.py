@@ -22,6 +22,16 @@ DEFAULTS = {
     "dast_allowed_hosts": [x.strip().lower() for x in os.getenv("DAST_ALLOWED_HOSTS", "").split(",") if x.strip()],
 }
 
+def _defaults():
+    return {
+        "gitlab_url": "",
+        "gitlab_token": "",
+        "git_allowed_hosts": [x.strip().lower() for x in os.getenv("GIT_ALLOWED_HOSTS", "github.com,gitlab.com,bitbucket.org").split(",") if x.strip()],
+        "dast_target_url": "",
+        "dast_allow_private_targets": False,
+        "dast_allowed_hosts": [x.strip().lower() for x in os.getenv("DAST_ALLOWED_HOSTS", "").split(",") if x.strip()],
+    }
+
 def _cipher():
     key = os.getenv("SETTINGS_ENCRYPTION_KEY", "").strip()
     if not key:
@@ -42,12 +52,12 @@ def _load():
     with _connect() as db:
         row = db.execute("SELECT payload FROM app_settings WHERE id=1").fetchone()
     if not row:
-        return dict(DEFAULTS)
+        return _defaults()
     try:
         data = json.loads(_cipher().decrypt(row[0]).decode())
     except (InvalidToken, ValueError, json.JSONDecodeError) as exc:
         raise RuntimeError("Stored integration settings cannot be decrypted; verify SETTINGS_ENCRYPTION_KEY.") from exc
-    return {**DEFAULTS, **data}
+    return {**_defaults(), **data}
 
 def get_settings():
     data = _load()
