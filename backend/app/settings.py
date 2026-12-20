@@ -86,6 +86,9 @@ def update_settings(payload: dict):
                 if host not in cleaned:
                     cleaned.append(host)
             data[key] = cleaned
+    gitlab_host = urlparse(data["gitlab_url"]).hostname if data["gitlab_url"] else None
+    if gitlab_host and gitlab_host.lower() not in data["git_allowed_hosts"]:
+        data["git_allowed_hosts"].append(gitlab_host.lower())
     if "dast_allow_private_targets" in payload:
         data["dast_allow_private_targets"] = bool(payload["dast_allow_private_targets"])
     if "dast_target_url" in payload:
