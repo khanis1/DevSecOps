@@ -168,7 +168,9 @@ def validate_dast_target(target):
     except ValueError:
         try: addresses={ipaddress.ip_address(x[4][0]) for x in socket.getaddrinfo(host,parsed.port or (443 if parsed.scheme=="https" else 80))}
         except OSError as e: raise ValueError("Target DNS resolution failed.") from e
-    if any(not a.is_global for a in addresses): raise ValueError("Private, loopback and link-local DAST targets are blocked.")
+    from . import settings as integration_settings
+    if any(not a.is_global for a in addresses) and not integration_settings.dast_private_targets_enabled():
+        raise ValueError("Private, loopback and link-local targets are blocked. Enable the explicit private-network DAST option only for an authorized internal asset.")
     return target
 
 def run_zap_baseline(target, active=False):
