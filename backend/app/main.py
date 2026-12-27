@@ -146,8 +146,8 @@ def scan_detail(scan_id: int):
 
 def _execute_repository_job(job_id: int, payload: dict):
     update_job(job_id, "running")
-    request = RepoScanRequest.model_validate(payload)
     try:
+        request = RepoScanRequest.model_validate(payload)
         if request.repository_url:
             with tempfile.TemporaryDirectory(prefix="sentinel-repo-") as temp:
                 destination = Path(temp) / "source"
@@ -194,8 +194,8 @@ def scan_repository(request: RepoScanRequest):
 
 def _execute_dast_job(job_id: int, payload: dict):
     update_job(job_id, "running")
-    request = DastScanRequest.model_validate(payload)
     try:
+        request = DastScanRequest.model_validate(payload)
         result = run_zap_baseline(request.target_url, active=request.mode == "active")
         if result.status == "failed":
             raise RuntimeError(result.error or "DAST scanner failed.")
