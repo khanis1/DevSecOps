@@ -1,0 +1,26 @@
+[Unit]
+Description=Sentinel DevSecOps API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sentinel
+Group=sentinel
+WorkingDirectory=/opt/sentinel/backend
+EnvironmentFile=/etc/sentinel/sentinel.env
+Environment=APP_ENV=production
+Environment=DATABASE_PATH=/var/lib/sentinel/devsecops.db
+Environment=SCAN_WORKSPACE=/var/lib/sentinel/workspace
+ExecStart=/opt/sentinel/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 2
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sentinel
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
