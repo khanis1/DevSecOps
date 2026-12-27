@@ -30,7 +30,7 @@ Prerequisites: Docker Engine, Docker Compose, and network access to download the
 ```bash
 mkdir -p workspace
 cp .env.example .env
-# Edit .env and set a unique, long ZAP_API_KEY; set DAST_ALLOWED_HOSTS only to approved hosts.
+# Edit .env and set API_ACCESS_TOKEN (32+ random characters) and a unique, long ZAP_API_KEY; set DAST_ALLOWED_HOSTS only to approved hosts.
 docker compose up --build
 ```
 
@@ -129,7 +129,7 @@ A hardened systemd unit template is available at `deploy/sentinel-api.service`. 
 
 ## API access control
 
-When `API_ACCESS_TOKEN` is set, API routes and OpenAPI documentation require `Authorization: Bearer <token>` (or `X-API-Key`). The dashboard Settings page accepts the token for the current browser tab session. Production mode fails closed if the token is missing or shorter than 32 characters. The health endpoint remains unauthenticated for liveness probes. This single-token control is a deployment safeguard, not a replacement for OIDC/SSO, RBAC, or tenant isolation.
+When `API_ACCESS_TOKEN` is set, API routes and OpenAPI documentation require `Authorization: Bearer <token>` (or `X-API-Key`). The dashboard Settings page accepts the token for the current browser tab session. The API refuses requests if the token is missing or shorter than 32 characters. For local development only, `ALLOW_UNAUTHENTICATED=true` turns the check off (ignored when `APP_ENV=production`). The health endpoint remains unauthenticated for liveness probes. This single-token control is a deployment safeguard, not a replacement for OIDC/SSO, RBAC, or tenant isolation.
 
 ## Scan jobs and finding lifecycle
 
@@ -139,7 +139,7 @@ Trivy also attempts a CycloneDX SBOM export; the Reports page exposes an SBOM do
 
 ## SAST rule configuration
 
-Semgrep rules are configured through `SEMGREP_CONFIGS`, a comma-separated list of registry packs or local rule paths. The default is `auto`; production teams should pin and review the rule packs used by their CI policy rather than relying indefinitely on a moving automatic ruleset. Semgrep metrics are disabled for scanner execution.
+Semgrep rules are configured through `SEMGREP_CONFIGS`, a comma-separated list of registry packs or local rule paths. The default is `p/default` (built-in rules always run, and alone if the registry is unreachable); production teams should pin and review the rule packs used by their CI policy rather than relying indefinitely on a moving automatic ruleset. Semgrep metrics are disabled for scanner execution.
 
 The platform also ships a small reviewed Python security ruleset at `backend/rules/semgrep/sentinel-python.yml` covering high-risk subprocess shell execution, disabled TLS verification, unverified SSL contexts, and dynamic `eval`. These are baseline patterns, not a replacement for application-specific taint rules or manual review.
 

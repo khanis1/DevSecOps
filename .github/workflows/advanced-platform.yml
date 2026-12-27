@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - name: Validate Docker Compose configuration
-        run: cp .env.example .env && docker compose config -q
+        run: cp .env.example .env && echo "API_ACCESS_TOKEN=ci-only-placeholder-not-a-real-token-000" >> .env && docker compose config -q
       - uses: docker/build-push-action@v6
         with:
           context: ./backend

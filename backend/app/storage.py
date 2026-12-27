@@ -145,41 +145,49 @@ def recover_interrupted_jobs() -> None:
 
 
 def list_findings(limit: int = 1000) -> list[dict]:
+    """Latest record per finding. A finding missing from the newest completed run of its
+    scanner (same project and branch) is reported as Resolved."""
     initialize()
     limit = max(1, min(int(limit), 5000))
     with session() as db:
         rows = db.execute(
-            "SELECT project,created_at,results_json FROM scans ORDER BY id DESC LIMIT 200"
+            "SELECT project,revision,created_at,results_json FROM scans ORDER BY id DESC LIMIT 200"
         ).fetchall()
         states = {
             (row["project"], row["finding_id"]): dict(row)
             for row in db.execute("SELECT * FROM finding_states").fetchall()
         }
-    items = {}
+    items, superseded, current = {}, set(), set()
     for row in rows:
         project = row["project"]
         for scanner in json.loads(row["results_json"]):
+            run = (project, row["revision"] or "", scanner.get("scanner"))
             for finding in scanner.get("findings", []):
                 finding_id = finding.get("id")
                 if not finding_id:
                     continue
                 key = (project, finding_id)
-                if key in items:
-                    continue
-                state = states.get(key, {})
-                items[key] = {
-                    **finding,
-                    "project": project,
-                    "status": state.get("status", "Open"),
-                    "assignee": state.get("assignee"),
-                    "triage_note": state.get("note"),
-                    "risk_acceptance_until": state.get("risk_acceptance_until"),
-                    "last_seen_at": row["created_at"],
-                    "updated_at": state.get("updated_at"),
-                }
-                if len(items) >= limit:
-                    return list(items.values())
-    return list(items.values())
+                if run not in superseded:
+                    current.add(key)
+                if key not in items:
+                    items[key] = {**finding, "project": project, "last_seen_at": row["created_at"]}
+            if scanner.get("status") == "completed":
+                superseded.add(run)
+    for key, item in items.items():
+        state = states.get(key, {})
+        status = state.get("status", "Open")
+        if key not in current and status in ("Open", "In Progress"):
+            status = "Resolved"
+        elif key in current and status == "Resolved" and item["last_seen_at"] > state.get("updated_at", ""):
+            status = "Open"  # seen again after it was closed
+        item.update({
+            "status": status,
+            "assignee": state.get("assignee"),
+            "triage_note": state.get("note"),
+            "risk_acceptance_until": state.get("risk_acceptance_until"),
+            "updated_at": state.get("updated_at"),
+        })
+    return sorted(items.values(), key=lambda item: item["status"] == "Resolved")[:limit]
 
 
 def update_finding_state(

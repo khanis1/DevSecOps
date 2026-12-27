@@ -27,6 +27,13 @@ def test_development_allows_api_without_token(monkeypatch):
     assert response.status_code == 200
 
 
+def test_missing_token_is_closed_by_default(monkeypatch):
+    monkeypatch.delenv("API_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("ALLOW_UNAUTHENTICATED", raising=False)
+    monkeypatch.setenv("APP_ENV", "development")
+    assert make_client().get("/api/v1/scans").status_code == 503
+
+
 def test_production_fails_closed_without_token(monkeypatch):
     monkeypatch.delenv("API_ACCESS_TOKEN", raising=False)
     monkeypatch.setenv("APP_ENV", "production")
