@@ -225,12 +225,22 @@ def validate_dast_target(target):
     return target
 
 def run_zap_baseline(target, active=False):
-    started=time.monotonic()
+    started = time.monotonic()
+    base = os.getenv("ZAP_API_URL", "http://zap:8080").rstrip("/")
+    key = os.getenv("ZAP_API_KEY", "")
+    context_name = None
     try:
-        target=validate_dast_target(target)
-        base=os.getenv("ZAP_API_URL","http://zap:8080")
-        key=os.getenv("ZAP_API_KEY","")
-        params={"apikey":key,"url":target,"maxChildren":"10"}
+        target = validate_dast_target(target)
+        parsed = urlparse(target)
+        host_pattern = re.escape(parsed.hostname or "")
+        if parsed.port:
+            port_pattern = f":{parsed.port}"
+        else:
+            default_port = 443 if parsed.scheme == "https" else 80
+            port_pattern = f"(?::{default_port})?"
+        scope_regex = f"^{re.escape(parsed.scheme)}://{host_pattern}{port_pattern}(?:/.*)?$"
+        context_name = "sentinel-" + __import__("uuid").uuid4().hex[:12]
+
         with httpx.Client(timeout=20) as client:
             ready_deadline = time.monotonic() + 90
             while time.monotonic() < ready_deadline:
@@ -242,48 +252,122 @@ def run_zap_baseline(target, active=False):
                     time.sleep(3)
             else:
                 raise RuntimeError("OWASP ZAP daemon did not become ready within 90 seconds.")
-            response=client.get(base+"/JSON/spider/action/scan/",params=params); response.raise_for_status()
-            scan_id=response.json().get("scan")
-            if scan_id is None: raise RuntimeError("ZAP did not start the spider scan.")
-            deadline=time.monotonic()+300
-            while time.monotonic()<deadline:
-                state=client.get(base+"/JSON/spider/view/status/",params={"apikey":key,"scanId":scan_id})
+
+            created = client.get(
+                base + "/JSON/context/action/newContext/",
+                params={"apikey": key, "contextName": context_name},
+            )
+            created.raise_for_status()
+            if not created.json().get("contextId"):
+                raise RuntimeError("ZAP did not create a scan context.")
+            included = client.get(
+                base + "/JSON/context/action/includeInContext/",
+                params={"apikey": key, "contextName": context_name, "regex": scope_regex},
+            )
+            included.raise_for_status()
+
+            spider = client.get(
+                base + "/JSON/spider/action/scan/",
+                params={
+                    "apikey": key, "url": target, "maxChildren": "10",
+                    "contextName": context_name, "subtreeOnly": "true",
+                },
+            )
+            spider.raise_for_status()
+            scan_id = spider.json().get("scan")
+            if scan_id is None:
+                raise RuntimeError("ZAP did not start the in-scope spider scan.")
+
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline:
+                state = client.get(
+                    base + "/JSON/spider/view/status/",
+                    params={"apikey": key, "scanId": scan_id},
+                )
                 state.raise_for_status()
-                if int(state.json().get("status",0))>=100: break
+                if int(state.json().get("status", 0)) >= 100:
+                    break
                 time.sleep(2)
-            else: raise RuntimeError("ZAP spider scan timed out.")
-            passive_deadline=time.monotonic()+180
-            while time.monotonic()<passive_deadline:
-                state=client.get(base+"/JSON/pscan/view/recordsToScan/",params={"apikey":key}); state.raise_for_status()
-                if int(state.json().get("recordsToScan",0))==0: break
+            else:
+                raise RuntimeError("ZAP spider scan timed out.")
+
+            passive_deadline = time.monotonic() + 180
+            while time.monotonic() < passive_deadline:
+                state = client.get(
+                    base + "/JSON/pscan/view/recordsToScan/", params={"apikey": key}
+                )
+                state.raise_for_status()
+                if int(state.json().get("recordsToScan", 0)) == 0:
+                    break
                 time.sleep(2)
+
             if active:
                 if os.getenv("DAST_ACTIVE_ENABLED", "false").lower() != "true":
-                    raise RuntimeError("Active DAST is disabled. Set DAST_ACTIVE_ENABLED=true only after approving the target and test window.")
-                active_response=client.get(base+"/JSON/ascan/action/scan/",params={
-                    "apikey":key,"url":target,"recurse":"true","inScopeOnly":"true"
-                })
+                    raise RuntimeError(
+                        "Active DAST is disabled. Set DAST_ACTIVE_ENABLED=true only after approving the target and test window."
+                    )
+                active_response = client.get(
+                    base + "/JSON/ascan/action/scan/",
+                    params={
+                        "apikey": key, "url": target, "recurse": "true",
+                        "inScopeOnly": "true", "contextId": created.json()["contextId"],
+                    },
+                )
                 active_response.raise_for_status()
-                active_id=active_response.json().get("scan")
-                if active_id is None: raise RuntimeError("ZAP did not start the active scan.")
-                active_deadline=time.monotonic()+900
-                while time.monotonic()<active_deadline:
-                    state=client.get(base+"/JSON/ascan/view/status/",params={"apikey":key,"scanId":active_id})
+                active_id = active_response.json().get("scan")
+                if active_id is None:
+                    raise RuntimeError("ZAP did not start the active scan.")
+                active_deadline = time.monotonic() + 900
+                while time.monotonic() < active_deadline:
+                    state = client.get(
+                        base + "/JSON/ascan/view/status/",
+                        params={"apikey": key, "scanId": active_id},
+                    )
                     state.raise_for_status()
-                    if int(state.json().get("status",0))>=100: break
+                    if int(state.json().get("status", 0)) >= 100:
+                        break
                     time.sleep(3)
-                else: raise RuntimeError("ZAP active scan timed out.")
-            alerts=client.get(base+"/JSON/alert/view/alerts/",params={"apikey":key,"baseurl":target,"start":"0","count":"5000"})
+                else:
+                    raise RuntimeError("ZAP active scan timed out.")
+
+            alerts = client.get(
+                base + "/JSON/alert/view/alerts/",
+                params={"apikey": key, "baseurl": target, "start": "0", "count": "5000"},
+            )
             alerts.raise_for_status()
-        findings=[]
-        for item in alerts.json().get("alerts",[]):
-            risk=str(item.get("risk","Informational")).lower()
-            severity={"high":"HIGH","medium":"MEDIUM","low":"LOW","informational":"INFO"}.get(risk,"INFO")
-            findings.append(_finding("owasp-zap","DAST",item.get("alert","Web security alert"),
-                item.get("description",""),severity=severity,url=item.get("url"),rule_id=item.get("pluginId"),
-                references=[item.get("reference","")],raw={"solution":item.get("solution"),"confidence":item.get("confidence")}))
-        return ScanResult("owasp-zap-active" if active else "owasp-zap","completed",time.monotonic()-started,findings)
-    except Exception as e: return ScanResult("owasp-zap-active" if active else "owasp-zap","failed",time.monotonic()-started,[],str(e))
+            client.get(
+                base + "/JSON/context/action/removeContext/",
+                params={"apikey": key, "contextName": context_name},
+            ).raise_for_status()
+
+        findings = []
+        for item in alerts.json().get("alerts", []):
+            risk = str(item.get("risk", "Informational")).lower()
+            severity = {"high": "HIGH", "medium": "MEDIUM", "low": "LOW", "informational": "INFO"}.get(risk, "INFO")
+            findings.append(_finding(
+                "owasp-zap", "DAST", item.get("alert", "Web security alert"),
+                item.get("description", ""), severity=severity, url=item.get("url"),
+                rule_id=item.get("pluginId"), references=[item.get("reference", "")],
+                raw={"solution": item.get("solution"), "confidence": item.get("confidence")},
+            ))
+        return ScanResult(
+            "owasp-zap-active" if active else "owasp-zap",
+            "completed", time.monotonic() - started, findings,
+        )
+    except Exception as exc:
+        if context_name:
+            try:
+                httpx.get(
+                    base + "/JSON/context/action/removeContext/",
+                    params={"apikey": key, "contextName": context_name},
+                    timeout=5,
+                )
+            except httpx.HTTPError:
+                pass
+        return ScanResult(
+            "owasp-zap-active" if active else "owasp-zap",
+            "failed", time.monotonic() - started, [], str(exc),
+        )
 
 def run_repository_scans(root, selected):
     runners={"semgrep":run_semgrep,"gitleaks":run_gitleaks,"trivy":run_trivy,"ruff":run_ruff,"radon":run_radon}
