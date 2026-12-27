@@ -286,6 +286,22 @@ def report_sarif(scan_id: int):
     return Response(content=json.dumps(payload), media_type="application/sarif+json",
                     headers={"Content-Disposition": f'attachment; filename="security-assessment-{scan_id}.sarif"'})
 
+@app.get("/api/v1/reports/{scan_id}.sbom.json")
+def report_sbom(scan_id: int):
+    item = get_scan(scan_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Scan not found.")
+    for result in item["results"]:
+        sbom = (result.get("artifacts") or {}).get("sbom_cyclonedx")
+        if sbom:
+            return Response(
+                content=json.dumps(sbom),
+                media_type="application/vnd.cyclonedx+json",
+                headers={"Content-Disposition": f'attachment; filename="security-assessment-{scan_id}.sbom.json"'},
+            )
+    raise HTTPException(status_code=404, detail="No CycloneDX SBOM was generated for this scan.")
+
+
 @app.get("/api/v1/reports/{scan_id}.pdf")
 def report_pdf(scan_id: int):
     item = get_scan(scan_id)
