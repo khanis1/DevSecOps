@@ -142,3 +142,19 @@ Trivy also attempts a CycloneDX SBOM export; the Reports page exposes an SBOM do
 Semgrep rules are configured through `SEMGREP_CONFIGS`, a comma-separated list of registry packs or local rule paths. The default is `auto`; production teams should pin and review the rule packs used by their CI policy rather than relying indefinitely on a moving automatic ruleset. Semgrep metrics are disabled for scanner execution.
 
 The platform also ships a small reviewed Python security ruleset at `backend/rules/semgrep/sentinel-python.yml` covering high-risk subprocess shell execution, disabled TLS verification, unverified SSL contexts, and dynamic `eval`. These are baseline patterns, not a replacement for application-specific taint rules or manual review.
+
+
+## GitLab API access inventory
+
+The Settings page includes an encrypted multi-instance GitLab credential vault. Add one entry for each GitLab instance or access token:
+
+- **Connection name**: a descriptive label such as Production, Staging, or DR.
+- **GitLab instance URL**: the HTTPS URL of the GitLab instance. Self-managed instances installed under a relative URL path are supported.
+- **Access token**: personal, project, or group access token. The token is encrypted at rest with `SETTINGS_ENCRYPTION_KEY`; the API never returns the secret to the browser.
+- **Token metadata**: for project/group tokens, also provide the GitLab project/group ID and access-token ID to enable remote revocation.
+
+The inventory supports connection testing, editing, enabling/disabling, selecting the active instance, removing a credential from Sentinel, and revoking it in GitLab. **Remove locally** deletes only the encrypted Sentinel copy. **Revoke in GitLab** calls the GitLab API to invalidate the remote token and then removes its stored copy. Personal access tokens use GitLab's self-revoke endpoint; project/group access tokens use their project/group access-token revoke endpoint and therefore require the resource ID and token ID.
+
+The GitLab dashboard's connection selector determines the credential and base URL used for project inventory and project access-token operations. Every request includes the selected credential ID; switching connections clears the previous project/token view and loads data from the newly selected GitLab instance. Repository cloning selects a stored, enabled credential matching the repository hostname.
+
+Recommended token scopes and permissions depend on the operations you need. Use the minimum scopes required; project-token inventory and revocation require the appropriate Maintainer/Owner permissions. Never paste a token into an issue, log, or repository file.
