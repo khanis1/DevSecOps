@@ -351,7 +351,9 @@ def test_gitlab_credential(credential_id: str):
 
 def revoke_gitlab_credential(credential_id: str):
     data = _load()
-    item = _credential(data, credential_id)
+    item = next((entry for entry in data.get("gitlab_credentials", []) if entry.get("id") == credential_id), None)
+    if not item:
+        raise ValueError("GitLab credential was not found.")
     token_type = item.get("token_type", "personal")
     if token_type == "personal":
         endpoint = "/api/v4/personal_access_tokens/self"
