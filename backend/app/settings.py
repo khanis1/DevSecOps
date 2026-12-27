@@ -18,7 +18,9 @@ HOST_RE = re.compile(r"^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0
 DEFAULTS = {
     "gitlab_url": "",
     "gitlab_token": "",
-    "git_allowed_hosts": [x.strip().lower() for x in os.getenv("GIT_ALLOWED_HOSTS", "github.com,gitlab.com,bitbucket.org").split(",") if x.strip()],
+    "gitlab_credentials": [],
+    "active_gitlab_credential_id": None,
+    "git_allowed_hosts: [x.strip().lower() for x in os.getenv("GIT_ALLOWED_HOSTS", "github.com,gitlab.com,bitbucket.org").split(",") if x.strip()],
     "dast_target_url": "",
     "dast_allow_private_targets": False,
     "dast_allowed_hosts": [x.strip().lower() for x in os.getenv("DAST_ALLOWED_HOSTS", "").split(",") if x.strip()],
@@ -28,6 +30,8 @@ def _defaults():
     return {
         "gitlab_url": "",
         "gitlab_token": "",
+        "gitlab_credentials": [],
+        "active_gitlab_credential_id": None,
         "git_allowed_hosts": [x.strip().lower() for x in os.getenv("GIT_ALLOWED_HOSTS", "github.com,gitlab.com,bitbucket.org").split(",") if x.strip()],
         "dast_target_url": "",
         "dast_allow_private_targets": False,
