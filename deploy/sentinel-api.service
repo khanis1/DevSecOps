@@ -10,6 +10,7 @@ Group=sentinel
 WorkingDirectory=/opt/sentinel/backend
 EnvironmentFile=/etc/sentinel/sentinel.env
 Environment=APP_ENV=production
+Environment=PATH=/opt/sentinel/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 Environment=DATABASE_PATH=/var/lib/sentinel/devsecops.db
 Environment=SCAN_WORKSPACE=/var/lib/sentinel/workspace
 ExecStart=/opt/sentinel/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
