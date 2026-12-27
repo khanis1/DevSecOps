@@ -122,7 +122,7 @@ chmod +x scripts/install-native.sh
 ./scripts/install-native.sh
 ```
 
-Install the scanner binaries independently (Semgrep, Gitleaks, Trivy and OWASP ZAP) and configure their executable paths / service URL. The script creates a Python virtual environment and local data/workspace directories; it does not install Docker. Configure `.env` before starting the API. For production, set `APP_ENV=production` and a unique `API_ACCESS_TOKEN` with at least 32 characters. Configure a reverse proxy with TLS and restrict the API and ZAP daemon to trusted networks.
+The script installs the Python backend plus Semgrep, Ruff and Radon into a virtual environment. Install Gitleaks and Trivy using their official signed package repositories / release instructions, and run OWASP ZAP as a separate daemon; configure ZAP_API_URL and ZAP_API_KEY. Verify binary provenance and pin versions in production. The script creates local data/workspace directories and does not install Docker. Configure `.env` before starting the API. For production, set `APP_ENV=production` and a unique `API_ACCESS_TOKEN` with at least 32 characters. Configure a reverse proxy with TLS and restrict the API and ZAP daemon to trusted networks.
 
 A hardened systemd unit template is available at `deploy/sentinel-api.service`. Review paths, service user, environment file, scanner access, and filesystem permissions before enabling it.
 
@@ -132,6 +132,6 @@ When `API_ACCESS_TOKEN` is set, API routes and OpenAPI documentation require `Au
 
 ## Scan jobs and finding lifecycle
 
-Repository and DAST scans are submitted as background jobs. The API returns a `job_id` immediately; query `GET /api/v1/jobs/{job_id}` for queued/running/completed/failed/interrupted state. Worker concurrency and queue capacity are controlled with `SCAN_WORKERS` and `SCAN_QUEUE_SIZE`. Jobs are persisted in SQLite; jobs still in flight when the API process restarts are marked interrupted rather than being reported as successful.
+Repository and DAST scans are submitted as background jobs. The API returns a `job_id` immediately; query `GET /api/v1/jobs/{job_id}` for queued/running/completed/failed/interrupted state. Worker concurrency and queue capacity are controlled with `SCAN_WORKERS` and `SCAN_QUEUE_SIZE` (limits apply per API process). The supplied systemd unit uses one Uvicorn worker because the initial executor is process-local; scale horizontally only after moving jobs to a shared queue such as Redis/Celery. Jobs are persisted in SQLite; jobs still in flight when the API process restarts are marked interrupted rather than being reported as successful.
 
 Findings are available through `GET /api/v1/findings`. Use `PATCH /api/v1/findings/{finding_id}` to update status, assignee, and triage notes. Supported statuses are Open, In Progress, Resolved, False Positive, and Risk Accepted. Risk acceptance requires a current/future expiry date and a documented owner/justification from the dashboard. Triage state is keyed by project and finding ID, and survives subsequent scans.
