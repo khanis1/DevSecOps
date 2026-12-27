@@ -129,3 +129,9 @@ A hardened systemd unit template is available at `deploy/sentinel-api.service`. 
 ## API access control
 
 When `API_ACCESS_TOKEN` is set, API routes and OpenAPI documentation require `Authorization: Bearer <token>` (or `X-API-Key`). The dashboard Settings page accepts the token for the current browser tab session. Production mode fails closed if the token is missing or shorter than 32 characters. The health endpoint remains unauthenticated for liveness probes. This single-token control is a deployment safeguard, not a replacement for OIDC/SSO, RBAC, or tenant isolation.
+
+## Scan jobs and finding lifecycle
+
+Repository and DAST scans are submitted as background jobs. The API returns a `job_id` immediately; query `GET /api/v1/jobs/{job_id}` for queued/running/completed/failed/interrupted state. Worker concurrency and queue capacity are controlled with `SCAN_WORKERS` and `SCAN_QUEUE_SIZE`. Jobs are persisted in SQLite; jobs still in flight when the API process restarts are marked interrupted rather than being reported as successful.
+
+Findings are available through `GET /api/v1/findings`. Use `PATCH /api/v1/findings/{finding_id}` to update status, assignee, and triage notes. Supported statuses are Open, In Progress, Resolved, False Positive, and Risk Accepted. Risk acceptance requires a current/future expiry date and a documented owner/justification from the dashboard. Triage state is keyed by project and finding ID, and survives subsequent scans.
