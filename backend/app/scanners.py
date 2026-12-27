@@ -227,10 +227,10 @@ def validate_dast_target(target):
 def _dast_scope_regex(target: str) -> str:
     parsed = urlparse(target)
     host_pattern = re.escape(parsed.hostname or "")
-    if parsed.port:
+    default_port = 443 if parsed.scheme == "https" else 80
+    if parsed.port and parsed.port != default_port:
         port_pattern = f":{parsed.port}"
     else:
-        default_port = 443 if parsed.scheme == "https" else 80
         port_pattern = f"(?::{default_port})?"
     return f"^{re.escape(parsed.scheme)}://{host_pattern}{port_pattern}(?:/.*)?$"
 
