@@ -144,3 +144,28 @@ def test_gitlab_connection():
         raise ValueError(f"GitLab rejected the token or URL (HTTP {response.status_code}).")
     user = response.json()
     return {"connected": True, "username": user.get("username"), "name": user.get("name")}
+
+
+def gitlab_api_request(method: str, endpoint: str, params: dict | None = None):
+    """Call GitLab's v4 API using the encrypted operator token; never return credentials."""
+    data = _load()
+    base = data.get("gitlab_url", "").rstrip("/")
+    token = data.get("gitlab_token", "")
+    if not base or not token:
+        raise ValueError("Configure and save a GitLab API token first.")
+    if not re.fullmatch(r"/api/v4/[A-Za-z0-9_./%-]+", endpoint) or ".." in endpoint:
+        raise ValueError("Invalid GitLab API endpoint.")
+    response = httpx.request(
+        method, base + endpoint,
+        headers={"PRIVATE-TOKEN": token, "Accept": "application/json"},
+        params=params, timeout=20, follow_redirects=False,
+    )
+    if response.status_code == 401:
+        raise ValueError("GitLab rejected the configured token. Verify it is valid and has the api scope.")
+    if response.status_code == 403:
+        raise ValueError("GitLab denied this operation. The token needs api scope and sufficient project permissions.")
+    if response.status_code == 404:
+        raise ValueError("GitLab project or access token was not found, or your account cannot access it.")
+    if response.status_code not in (200, 201, 202, 204):
+        raise ValueError(f"GitLab API request failed (HTTP {response.status_code}).")
+    return response

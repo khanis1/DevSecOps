@@ -10,3 +10,160 @@
 .status-select { min-width: 132px; max-width: 160px; border: 1px solid var(--line,#293348); border-radius: 7px; background: var(--panel,#121a29); color: inherit; padding: 6px 8px; font: inherit; font-size: 12px; }
 
 .job-history { margin: 16px 0; padding: 12px 0; border-top: 1px solid var(--line,#293348); border-bottom: 1px solid var(--line,#293348); } .job-history h4 { margin: 0 0 8px; font-size: 13px; } .job-error { color: #e58b8b; max-width: 360px; overflow-wrap: anywhere; }
+
+
+/* Enterprise shell: fixed chrome with one controlled content scroll region. */
+html,body,#root{height:100%;min-height:100%;overflow:hidden}
+body{min-width:320px}
+.shell{height:100dvh;min-height:0;overflow:hidden}
+.sidebar{height:100dvh;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#34445c transparent}
+.main{height:100dvh;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.topbar{position:sticky;top:0;z-index:20;flex:0 0 67px;min-height:67px}
+.content{width:100%;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-gutter:stable;padding-bottom:28px;scrollbar-width:thin;scrollbar-color:#34445c transparent}
+.content>*{min-width:0;max-width:100%}
+.panel,.metric,.grid-main>*,.settings-layout>*{min-width:0}
+.table-wrap{max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:#34445c transparent}
+.findings-table{table-layout:fixed;min-width:900px}
+.findings-table th:nth-child(1){width:20%}
+.findings-table th:nth-child(2){width:15%}
+.findings-table th:nth-child(3){width:9%}
+.findings-table th:nth-child(4){width:8%}
+.findings-table th:nth-child(5){width:17%}
+.findings-table th:nth-child(6){width:14%}
+.findings-table th:nth-child(7){width:9%}
+.findings-table td{white-space:normal;overflow-wrap:anywhere;vertical-align:middle}
+.clamp-two,.cell-clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;text-overflow:ellipsis;overflow-wrap:anywhere;line-height:1.45;max-height:2.9em}
+.finding-title{font-size:11px}
+.detail-button{border:1px solid #354b6c;background:#16253a;color:#b9ccf4;border-radius:6px;padding:6px 9px;font:600 10px 'DM Sans';white-space:nowrap;cursor:pointer}
+.detail-button:hover,.revoke-button:hover{border-color:#7696f4;background:#1d3150}
+.mobile-menu{display:none;border:0;background:transparent;color:#aab9cf;align-items:center;justify-content:center;padding:6px}
+.modal-backdrop{position:fixed;inset:0;z-index:60;background:#020711c9;backdrop-filter:blur(5px);display:flex;align-items:center;justify-content:center;padding:20px}
+.detail-modal{width:min(760px,100%);max-height:min(86dvh,850px);display:flex;flex-direction:column;background:#101a2a;border:1px solid #34445c;border-radius:14px;box-shadow:0 24px 90px #000a;overflow:hidden}
+.detail-modal-header,.detail-modal-footer{display:flex;align-items:center;justify-content:space-between;padding:17px 21px;border-bottom:1px solid #26364d;flex:0 0 auto}
+.detail-modal-header h2{font:700 19px Manrope;margin:5px 0 0}
+.detail-modal-body{padding:20px 21px;overflow-y:auto;min-height:0;overscroll-behavior:contain}
+.detail-title-row h3{font:650 17px Manrope;line-height:1.5;margin:12px 0 18px;overflow-wrap:anywhere}
+.detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.detail-field{padding:11px 12px;border:1px solid #293950;border-radius:8px;background:#0b1422;min-width:0}
+.detail-field small{display:block;color:#7f91aa;font-size:9px;text-transform:uppercase;letter-spacing:.7px}
+.detail-field p,.detail-description p{font-size:12px;color:#d4deed;line-height:1.6;overflow-wrap:anywhere;white-space:pre-wrap;margin:6px 0 0}
+.detail-description{margin-top:15px;padding:13px;border:1px solid #293950;border-radius:8px}
+.detail-description b{font-size:11px;color:#a9bde0}
+.detail-modal-footer{border-top:1px solid #26364d;border-bottom:0;justify-content:flex-end}
+.gitlab-layout{display:grid;gap:15px}
+.gitlab-overview{padding:20px}
+.connection-pill{display:inline-flex;align-items:center;gap:7px;border:1px solid #30425a;border-radius:20px;padding:6px 9px;font-size:8px;font-weight:700;letter-spacing:.6px;white-space:nowrap}
+.connection-pill i{width:6px;height:6px;border-radius:50%;background:#e5a45c}
+.connection-pill.connected i{background:#4ac99b;box-shadow:0 0 8px #4ac99b66}
+.gitlab-callout{display:flex;align-items:flex-start;gap:12px;background:#13243a;border:1px solid #2b4162;border-radius:9px;padding:13px;margin-top:17px;color:#8faeff}
+.gitlab-callout>div{min-width:0}
+.gitlab-callout b{font-size:11px;color:#dbe7ff}
+.gitlab-callout p{font-size:10px;color:#9baecb;line-height:1.6;margin:5px 0 0}
+.gitlab-toolbar{display:flex;align-items:center;gap:10px;margin:17px 0}
+.gitlab-toolbar .searchbox{flex:1;width:auto}
+.gitlab-columns{display:grid;grid-template-columns:minmax(240px,.85fr) minmax(0,1.5fr);gap:14px}
+.gitlab-project-list,.gitlab-token-list{border:1px solid #25354c;border-radius:9px;min-width:0;overflow:hidden}
+.subsection-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 14px;background:#111f32;border-bottom:1px solid #25354c}
+.subsection-heading b{font-size:11px;overflow-wrap:anywhere}
+.subsection-heading span{font-size:9px;color:#8194af;white-space:nowrap}
+.gitlab-project{width:100%;display:flex;align-items:center;gap:9px;padding:11px 12px;border:0;border-bottom:1px solid #202f44;background:transparent;color:#dce6f4;text-align:left;cursor:pointer}
+.gitlab-project:hover,.gitlab-project.selected{background:#192a43}
+.project-avatar{width:29px;height:29px;border-radius:7px;background:#253b5c;color:#9bb7fa;display:grid;place-items:center;flex:0 0 auto}
+.project-name{flex:1;min-width:0}
+.project-name b,.project-name small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-name b{font-size:10px}
+.project-name small{font-size:9px;color:#8294ad;margin-top:4px}
+.project-access{font-size:8px;color:#91a6c4;white-space:nowrap}
+.compact-empty{padding:28px 18px;text-align:center;color:#8799b2;font-size:10px;line-height:1.6}
+.load-more{width:100%;padding:11px;border:0;background:#111f32;color:#a9c0f5;font-size:10px;cursor:pointer}
+.token-table-wrap{max-width:100%;overflow-x:auto}
+.token-table{min-width:590px}
+.token-table td{white-space:normal}
+.token-table td b{font-size:10px;color:#dbe5f3}
+.token-table td small{display:block;margin-top:5px}
+.scope-chips{display:flex;gap:4px;flex-wrap:wrap}
+.scope-chips span{background:#1b2d47;color:#b4c8ed;border-radius:4px;padding:4px 5px;font-size:8px}
+.token-status{font-size:9px;font-weight:700}
+.token-status.active{color:#5bd0a5}
+.token-status.inactive{color:#f09a9e}
+.revoke-button{display:inline-flex;align-items:center;gap:5px;padding:6px 8px;border:1px solid #62404a;border-radius:6px;background:#2b1b28;color:#ffb1b5;font-size:9px;white-space:nowrap;cursor:pointer}
+.revoke-button:disabled{opacity:.4;cursor:not-allowed}
+.job-history,.history-row,.review-card{min-width:0;overflow-wrap:anywhere}
+@media(max-width:1100px){.gitlab-columns{grid-template-columns:1fr}.gitlab-project-list{max-height:360px;overflow-y:auto}}
+@media(max-width:760px){
+ .shell{height:100dvh;min-height:0}
+ .sidebar{width:252px;max-width:85vw;transform:translateX(-105%);transition:transform .22s ease;box-shadow:15px 0 50px #0008;z-index:50}
+ .sidebar.mobile-open{transform:translateX(0)}
+ .main{margin-left:0;width:100%;height:100dvh}
+ .topbar{height:58px;min-height:58px;flex-basis:58px;padding:0 12px;gap:9px}
+ .mobile-menu{display:flex;flex:0 0 auto}
+ .crumb{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .top-actions{gap:9px}
+ .content{padding:18px 12px 22px}
+ .page-heading{align-items:flex-start;gap:10px}
+ .page-heading h1{font-size:21px}
+ .page-heading .primary{padding:9px;font-size:0;gap:0}
+ .page-heading .primary svg{width:16px;height:16px}
+ .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .metric{min-width:0}
+ .metric-top{gap:6px}
+ .metric-foot{flex-wrap:wrap}
+ .banner{flex-wrap:wrap}
+ .banner>div:nth-child(2){min-width:0}
+ .table-tools{align-items:stretch}
+ .table-tools .searchbox{width:auto;flex:1;min-width:0}
+ .table-tools select{max-width:112px}
+ .settings-panel{padding:15px}
+ .panel{padding:14px}
+ .panel-heading{flex-wrap:wrap}
+ .gitlab-toolbar{align-items:stretch;flex-direction:column}
+ .gitlab-columns{grid-template-columns:minmax(0,1fr)}
+ .gitlab-project-list{max-height:310px}
+ .detail-grid{grid-template-columns:1fr}
+ .modal-backdrop{padding:10px}
+ .detail-modal{max-height:92dvh}
+ .detail-modal-header,.detail-modal-footer{padding:14px}
+ .detail-modal-body{padding:14px}
+ .footer-right{float:none;display:block;margin-top:7px}
+}
+@media(max-width:420px){.metrics{grid-template-columns:1fr 1fr}.metric-value{font-size:20px}.env{display:none}.page-heading p{font-size:10px}.top-actions .icon-button{display:none}.gitlab-toolbar .secondary{justify-content:center}}
+
+@media(max-width:760px){
+ .findings-table{min-width:0;table-layout:auto}
+ .findings-table thead{display:none}
+ .findings-table tbody,.findings-table tr{display:block;width:100%}
+ .findings-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 9px;padding:12px 8px;border-bottom:1px solid #26364d}
+ .findings-table td{display:block;padding:2px 4px;border:0;min-width:0}
+ .findings-table td:nth-child(1){grid-column:1;grid-row:1}
+ .findings-table td:nth-child(2),.findings-table td:nth-child(3),.findings-table td:nth-child(5){display:none}
+ .findings-table td:nth-child(4){grid-column:2;grid-row:1;align-self:start}
+ .findings-table td:nth-child(6){grid-column:1;grid-row:2}
+ .findings-table td:nth-child(7){grid-column:2;grid-row:2;justify-self:end}
+ .findings-table .finding-title{max-width:100%;font-size:11px}
+ .table-wrap{overflow-x:hidden}
+ .gitlab-scope-note{display:flex;align-items:flex-start;gap:8px;color:#91a7c9;font-size:10px;line-height:1.55;background:#101f32;border:1px solid #2a3b54;border-radius:8px;padding:10px}
+ .gitlab-scope-note svg{flex:0 0 auto;color:#91afff}
+}
+.gitlab-scope-note{display:flex;align-items:flex-start;gap:9px;color:#91a7c9;font-size:10px;line-height:1.6;background:#101f32;border:1px solid #2a3b54;border-radius:8px;padding:11px 12px}
+.gitlab-scope-note svg{flex:0 0 auto;color:#91afff}
+
+@media(max-width:760px){
+ .sidebar{padding:25px 15px 15px}
+ .sidebar.mobile-open .brand>div:last-child,
+ .sidebar.mobile-open .workspace-label,
+ .sidebar.mobile-open .workspace,
+ .sidebar.mobile-open .nav-label,
+ .sidebar.mobile-open .nav-item span,
+ .sidebar.mobile-open .nav-item i,
+ .sidebar.mobile-open .plan-card,
+ .sidebar.mobile-open .user span,
+ .sidebar.mobile-open .user>svg{display:initial}
+ .sidebar.mobile-open .brand{padding:0 10px 32px}
+ .sidebar.mobile-open .workspace{display:flex}
+ .sidebar.mobile-open .nav-item{justify-content:flex-start;padding:0 11px}
+ .sidebar.mobile-open .sidebar-bottom .nav-item{display:flex}
+ .sidebar.mobile-open .user{justify-content:flex-start}
+ .sidebar.mobile-open .plan-card{display:block}
+ .sidebar.mobile-open .nav-item span{display:inline}
+ .sidebar.mobile-open .nav-item i{display:inline-block}
+}

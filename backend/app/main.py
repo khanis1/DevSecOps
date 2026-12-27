@@ -5,6 +5,7 @@ import re
 import base64
 import subprocess
 import tempfile
+import httpx
 from urllib.parse import urlparse
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
@@ -27,7 +28,7 @@ app = FastAPI(title="Sentinel DevSecOps API", version="2.1.0",
 app.middleware("http")(enforce_api_access)
 origins = [x.strip() for x in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if x.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
-                   allow_methods=["GET", "POST", "PUT"], allow_headers=["*"])
+                   allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH"], allow_headers=["*"])
 
 class RepoScanRequest(BaseModel):
     repository_path: str | None = Field(default=None, max_length=500)
@@ -129,6 +130,73 @@ def verify_gitlab():
         return integration_settings.test_gitlab_connection()
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/gitlab/projects")
+def gitlab_projects(page: int = 1, per_page: int = 50, search: str | None = None):
+    if page < 1 or per_page < 1 or per_page > 100:
+        raise HTTPException(status_code=400, detail="Invalid pagination values.")
+    params = {"membership": "true", "simple": "true", "per_page": per_page, "page": page,
+              "order_by": "last_activity_at", "sort": "desc"}
+    if search:
+        params["search"] = search[:100]
+    try:
+        response = integration_settings.gitlab_api_request("GET", "/api/v4/projects", params)
+        projects = [{
+            "id": item.get("id"), "name": item.get("name"),
+            "path_with_namespace": item.get("path_with_namespace"),
+            "web_url": item.get("web_url"), "visibility": item.get("visibility"),
+            "last_activity_at": item.get("last_activity_at"),
+            "access_level": (item.get("permissions") or {}).get("project_access", {}).get("access_level")
+                or (item.get("permissions") or {}).get("group_access", {}).get("access_level"),
+        } for item in response.json()]
+        return {"items": projects, "page": page, "per_page": per_page,
+                "next_page": response.headers.get("X-Next-Page") or None,
+                "total": response.headers.get("X-Total")}
+    except (RuntimeError, ValueError, httpx.HTTPError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/gitlab/projects/{project_id}/access-tokens")
+def gitlab_project_tokens(project_id: int):
+    if project_id < 1:
+        raise HTTPException(status_code=400, detail="Invalid GitLab project ID.")
+    try:
+        tokens = []
+        page = 1
+        next_page = None
+        while page <= 10:
+            response = integration_settings.gitlab_api_request(
+                "GET", f"/api/v4/projects/{project_id}/access_tokens",
+                {"per_page": 100, "page": page},
+            )
+            tokens.extend([{
+                "id": item.get("id"), "name": item.get("name"),
+                "scopes": item.get("scopes", []), "user_id": item.get("user_id"),
+                "created_at": item.get("created_at"), "expires_at": item.get("expires_at"),
+                "active": item.get("active"), "revoked": item.get("revoked"),
+                "access_level": item.get("access_level"),
+            } for item in response.json()])
+            next_page = response.headers.get("X-Next-Page") or None
+            if not next_page:
+                break
+            page = int(next_page)
+        return {"items": tokens, "truncated": bool(next_page), "next_page": next_page}
+    except (RuntimeError, ValueError, httpx.HTTPError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.delete("/api/v1/gitlab/projects/{project_id}/access-tokens/{token_id}")
+def revoke_gitlab_project_token(project_id: int, token_id: int):
+    if project_id < 1 or token_id < 1:
+        raise HTTPException(status_code=400, detail="Invalid GitLab project or token ID.")
+    try:
+        integration_settings.gitlab_api_request(
+            "DELETE", f"/api/v4/projects/{project_id}/access_tokens/{token_id}"
+        )
+        return {"revoked": True, "project_id": project_id, "token_id": token_id}
+    except (RuntimeError, ValueError, httpx.HTTPError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 @app.get("/api/v1/scanners")
 def scanners():
