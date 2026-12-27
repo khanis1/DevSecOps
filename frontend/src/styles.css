@@ -146,3 +146,24 @@ body{min-width:320px}
 }
 .gitlab-scope-note{display:flex;align-items:flex-start;gap:9px;color:#91a7c9;font-size:10px;line-height:1.6;background:#101f32;border:1px solid #2a3b54;border-radius:8px;padding:11px 12px}
 .gitlab-scope-note svg{flex:0 0 auto;color:#91afff}
+
+@media(max-width:760px){
+ .sidebar{padding:25px 15px 15px}
+ .sidebar.mobile-open .brand>div:last-child,
+ .sidebar.mobile-open .workspace-label,
+ .sidebar.mobile-open .workspace,
+ .sidebar.mobile-open .nav-label,
+ .sidebar.mobile-open .nav-item span,
+ .sidebar.mobile-open .nav-item i,
+ .sidebar.mobile-open .plan-card,
+ .sidebar.mobile-open .user span,
+ .sidebar.mobile-open .user>svg{display:initial}
+ .sidebar.mobile-open .brand{padding:0 10px 32px}
+ .sidebar.mobile-open .workspace{display:flex}
+ .sidebar.mobile-open .nav-item{justify-content:flex-start;padding:0 11px}
+ .sidebar.mobile-open .sidebar-bottom .nav-item{display:flex}
+ .sidebar.mobile-open .user{justify-content:flex-start}
+ .sidebar.mobile-open .plan-card{display:block}
+ .sidebar.mobile-open .nav-item span{display:inline}
+ .sidebar.mobile-open .nav-item i{display:inline-block}
+}
