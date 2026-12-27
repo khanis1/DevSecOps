@@ -9,7 +9,7 @@ def test_gitlab_project_inventory_and_access_token_revoke_api(tmp_path, monkeypa
     monkeypatch.delenv("API_ACCESS_TOKEN", raising=False)
     calls = []
 
-    def fake_request(method, endpoint, params=None):
+    def fake_request(method, endpoint, params=None, credential_id=None):
         calls.append((method, endpoint, params))
         if method == "GET" and endpoint == "/api/v4/projects":
             return httpx.Response(200, json=[{
@@ -46,3 +46,61 @@ def test_gitlab_project_inventory_and_access_token_revoke_api(tmp_path, monkeypa
         assert revoked.json()["revoked"] is True
 
     assert calls[-1][0:2] == ("DELETE", "/api/v4/projects/42/access_tokens/9")
+
+
+def test_multi_gitlab_credentials_selection_and_remote_revoke(configured_settings, monkeypatch):
+    import httpx
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.delenv("API_ACCESS_TOKEN", raising=False)
+    calls = []
+
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        if method == "GET" and url.endswith("/api/v4/user"):
+            return httpx.Response(200, json={"username": "operator", "name": "API Operator"},
+                                  request=httpx.Request(method, url))
+        if method == "GET" and url.endswith("/api/v4/projects"):
+            return httpx.Response(200, json=[{"id": 77, "name": "Platform"}],
+                                  request=httpx.Request(method, url))
+        if method == "DELETE" and url.endswith("/api/v4/personal_access_tokens/self"):
+            return httpx.Response(204, request=httpx.Request(method, url))
+        raise AssertionError((method, url))
+
+    monkeypatch.setattr(settings.httpx, "request", fake_request)
+    with TestClient(main.app) as client:
+        first = client.post("/api/v1/gitlab/credentials", json={
+            "name": "Production", "url": "https://gitlab.prod.example.com",
+            "token": "glpat-prod-secret", "token_type": "personal",
+        })
+        assert first.status_code == 200
+        first_id = first.json()["credential"]["id"]
+
+        second = client.post("/api/v1/gitlab/credentials", json={
+            "name": "Staging", "url": "https://gitlab.stg.example.com",
+            "token": "glpat-stg-secret", "token_type": "personal",
+        })
+        assert second.status_code == 200
+        second_id = second.json()["credential"]["id"]
+        assert second.json()["active_credential_id"] == second_id
+
+        inventory = client.get("/api/v1/gitlab/credentials").json()
+        assert len(inventory["items"]) == 2
+        assert all("token" not in item for item in inventory["items"])
+        assert inventory["active_credential_id"] == second_id
+
+        projects = client.get("/api/v1/gitlab/projects?credential_id=" + first_id)
+        assert projects.status_code == 200
+        assert calls[-1][1] == "https://gitlab.prod.example.com/api/v4/projects"
+
+        tested = client.post("/api/v1/gitlab/credentials/" + first_id + "/test")
+        assert tested.status_code == 200
+        assert tested.json()["username"] == "operator"
+
+        revoked = client.post("/api/v1/gitlab/credentials/" + second_id + "/revoke")
+        assert revoked.status_code == 200
+        assert revoked.json()["revoked_in_gitlab"] is True
+        assert revoked.json()["removed_locally"] is True
+        assert calls[-1][1] == "https://gitlab.stg.example.com/api/v4/personal_access_tokens/self"
+
+        remaining = client.get("/api/v1/gitlab/credentials").json()
+        assert [item["id"] for item in remaining["items"]] == [first_id]
