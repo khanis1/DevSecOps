@@ -6,3 +6,5 @@
 
 /* API access token helper */
 .settings-fields > small { display:block; color:var(--muted,#8a93a5); font-size:12px; line-height:1.5; }
+
+.status-select { min-width: 132px; max-width: 160px; border: 1px solid var(--line,#293348); border-radius: 7px; background: var(--panel,#121a29); color: inherit; padding: 6px 8px; font: inherit; font-size: 12px; }
