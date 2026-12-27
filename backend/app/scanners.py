@@ -83,7 +83,14 @@ def _run_json(scanner, command, cwd, timeout=600):
 
 def run_semgrep(root):
     try:
-        data,stderr,duration=_run_json("Semgrep",["semgrep","scan","--config","auto","--json","--output","{report}","."],root)
+        configs = [item.strip() for item in os.getenv("SEMGREP_CONFIGS", "auto").split(",") if item.strip()]
+        if not configs:
+            configs = ["auto"]
+        command = ["semgrep", "scan"]
+        for config in configs:
+            command.extend(["--config", config])
+        command.extend(["--metrics=off", "--json", "--output", "{report}", "."])
+        data,stderr,duration=_run_json("Semgrep",command,root)
         findings=[]
         for item in data.get("results",[]):
             extra=item.get("extra",{}); meta=extra.get("metadata",{})
