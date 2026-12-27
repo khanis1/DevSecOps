@@ -27,3 +27,33 @@ def test_gitleaks_normalization_does_not_store_secret(tmp_path, monkeypatch):
     result = scanners.run_gitleaks(tmp_path)
     assert result.status == 'completed'
     assert 'very-secret-token' not in str(result.findings[0].to_dict())
+
+
+def test_scanner_invalid_json_is_not_treated_as_clean(tmp_path, monkeypatch):
+    import subprocess
+    import pytest
+
+    monkeypatch.setattr(scanners.shutil, "which", lambda _name: "/usr/bin/fake-scanner")
+    monkeypatch.setattr(
+        scanners.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, "not-json", ""),
+    )
+    with pytest.raises(RuntimeError, match="valid JSON"):
+        scanners._run_json("FakeScanner", ["fake-scanner", "--json"], tmp_path)
+
+
+def test_scanner_unexpected_exit_code_is_failure_even_with_report(tmp_path, monkeypatch):
+    import subprocess
+    import pytest
+
+    monkeypatch.setattr(scanners.shutil, "which", lambda _name: "/usr/bin/fake-scanner")
+    def fake_run(command, **kwargs):
+        report = next(arg for arg in command if arg.endswith("report.json"))
+        Path(report).write_text('{"findings":[]}', encoding="utf-8")
+        return subprocess.CompletedProcess(command, 2, "", "scanner crashed")
+    monkeypatch.setattr(scanners.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="exited with code 2"):
+        scanners._run_json(
+            "FakeScanner", ["fake-scanner", "--output", "{report}"], tmp_path
+        )
