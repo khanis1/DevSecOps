@@ -127,3 +127,22 @@ body{min-width:320px}
  .footer-right{float:none;display:block;margin-top:7px}
 }
 @media(max-width:420px){.metrics{grid-template-columns:1fr 1fr}.metric-value{font-size:20px}.env{display:none}.page-heading p{font-size:10px}.top-actions .icon-button{display:none}.gitlab-toolbar .secondary{justify-content:center}}
+
+@media(max-width:760px){
+ .findings-table{min-width:0;table-layout:auto}
+ .findings-table thead{display:none}
+ .findings-table tbody,.findings-table tr{display:block;width:100%}
+ .findings-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 9px;padding:12px 8px;border-bottom:1px solid #26364d}
+ .findings-table td{display:block;padding:2px 4px;border:0;min-width:0}
+ .findings-table td:nth-child(1){grid-column:1;grid-row:1}
+ .findings-table td:nth-child(2),.findings-table td:nth-child(3),.findings-table td:nth-child(5){display:none}
+ .findings-table td:nth-child(4){grid-column:2;grid-row:1;align-self:start}
+ .findings-table td:nth-child(6){grid-column:1;grid-row:2}
+ .findings-table td:nth-child(7){grid-column:2;grid-row:2;justify-self:end}
+ .findings-table .finding-title{max-width:100%;font-size:11px}
+ .table-wrap{overflow-x:hidden}
+ .gitlab-scope-note{display:flex;align-items:flex-start;gap:8px;color:#91a7c9;font-size:10px;line-height:1.55;background:#101f32;border:1px solid #2a3b54;border-radius:8px;padding:10px}
+ .gitlab-scope-note svg{flex:0 0 auto;color:#91afff}
+}
+.gitlab-scope-note{display:flex;align-items:flex-start;gap:9px;color:#91a7c9;font-size:10px;line-height:1.6;background:#101f32;border:1px solid #2a3b54;border-radius:8px;padding:11px 12px}
+.gitlab-scope-note svg{flex:0 0 auto;color:#91afff}
