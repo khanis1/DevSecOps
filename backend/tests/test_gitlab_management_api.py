@@ -1,9 +1,10 @@
 from fastapi.testclient import TestClient
 import httpx
-from app import main, settings
+from app import main, settings, storage
 
 
-def test_gitlab_project_inventory_and_access_token_revoke_api(monkeypatch):
+def test_gitlab_project_inventory_and_access_token_revoke_api(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "DB_PATH", tmp_path / "sentinel.db")
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.delenv("API_ACCESS_TOKEN", raising=False)
     calls = []
