@@ -112,4 +112,20 @@ python -c "import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_b
 Keep this key backed up securely. Losing it makes saved integration credentials unreadable. Do not commit `.env` or the key to source control.
 
 For private GitLab repositories, use an HTTPS clone URL and allowlist the exact GitLab hostname. DAST only accepts hosts explicitly listed in Settings. Private/internal DAST targets are blocked unless the operator explicitly enables the advanced private-network option; active DAST remains disabled unless enabled in the deployment environment and requires per-scan authorization confirmation.
-\n## Native Linux deployment (without Docker)\n\nDocker is optional. On Ubuntu 22.04/24.04 or a compatible Linux host, install Python 3.11+ and Node.js 22+, then run:\n\n\x60\x60\x60bash\nchmod +x scripts/install-native.sh\n./scripts/install-native.sh\n\x60\x60\x60\n\nInstall the scanner binaries independently (Semgrep, Gitleaks, Trivy and OWASP ZAP) and configure their executable paths / service URL. The script creates a Python virtual environment and local data/workspace directories; it does not install Docker. Configure `.env` before starting the API. For production, set `APP_ENV=production` and a unique `API_ACCESS_TOKEN` with at least 32 characters. Configure a reverse proxy with TLS and restrict the API and ZAP daemon to trusted networks.\n\nA hardened systemd unit template is available at `deploy/sentinel-api.service`. Review paths, service user, environment file, scanner access, and filesystem permissions before enabling it.\n\n## API access control\n\nWhen `API_ACCESS_TOKEN` is set, API routes and OpenAPI documentation require `Authorization: Bearer <token>` (or `X-API-Key`). The dashboard Settings page accepts the token for the current browser tab session. Production mode fails closed if the token is missing or shorter than 32 characters. The health endpoint remains unauthenticated for liveness probes. This single-token control is a deployment safeguard, not a replacement for OIDC/SSO, RBAC, or tenant isolation.\n
+
+## Native Linux deployment (without Docker)
+
+Docker is optional. On Ubuntu 22.04/24.04 or a compatible Linux host, install Python 3.11+ and Node.js 22+, then run:
+
+```bash
+chmod +x scripts/install-native.sh
+./scripts/install-native.sh
+```
+
+Install the scanner binaries independently (Semgrep, Gitleaks, Trivy and OWASP ZAP) and configure their executable paths / service URL. The script creates a Python virtual environment and local data/workspace directories; it does not install Docker. Configure `.env` before starting the API. For production, set `APP_ENV=production` and a unique `API_ACCESS_TOKEN` with at least 32 characters. Configure a reverse proxy with TLS and restrict the API and ZAP daemon to trusted networks.
+
+A hardened systemd unit template is available at `deploy/sentinel-api.service`. Review paths, service user, environment file, scanner access, and filesystem permissions before enabling it.
+
+## API access control
+
+When `API_ACCESS_TOKEN` is set, API routes and OpenAPI documentation require `Authorization: Bearer <token>` (or `X-API-Key`). The dashboard Settings page accepts the token for the current browser tab session. Production mode fails closed if the token is missing or shorter than 32 characters. The health endpoint remains unauthenticated for liveness probes. This single-token control is a deployment safeguard, not a replacement for OIDC/SSO, RBAC, or tenant isolation.
