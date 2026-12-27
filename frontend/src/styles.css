@@ -8,3 +8,5 @@
 .settings-fields > small { display:block; color:var(--muted,#8a93a5); font-size:12px; line-height:1.5; }
 
 .status-select { min-width: 132px; max-width: 160px; border: 1px solid var(--line,#293348); border-radius: 7px; background: var(--panel,#121a29); color: inherit; padding: 6px 8px; font: inherit; font-size: 12px; }
+
+.job-history { margin: 16px 0; padding: 12px 0; border-top: 1px solid var(--line,#293348); border-bottom: 1px solid var(--line,#293348); } .job-history h4 { margin: 0 0 8px; font-size: 13px; } .job-error { color: #e58b8b; max-width: 360px; overflow-wrap: anywhere; }
