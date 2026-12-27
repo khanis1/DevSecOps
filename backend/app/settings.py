@@ -171,6 +171,7 @@ def _public_gitlab_credentials(data: dict | None = None):
         "resource_id": item.get("resource_id") or "",
         "remote_token_id": item.get("remote_token_id") or "",
         "token_configured": bool(item.get("token")),
+        "enabled": item.get("enabled", True),
         "token_hint": ("••••" + item["token"][-4:]) if item.get("token") else "",
         "created_at": item.get("created_at"),
         "last_validated_at": item.get("last_validated_at"),
@@ -196,9 +197,11 @@ def _credential(data: dict, credential_id: str | None = None):
     selected_id = credential_id or data.get("active_gitlab_credential_id")
     item = next((entry for entry in credentials if entry.get("id") == selected_id), None)
     if not item and credential_id is None and credentials:
-        item = credentials[0]
+        item = next((entry for entry in credentials if entry.get("enabled", True)), None)
     if not item:
         raise ValueError("No GitLab API credential is selected. Add a credential in Settings > API Access.")
+    if not item.get("enabled", True):
+        raise ValueError("This GitLab API credential is disabled. Enable it or select another connection.")
     return item
 
 
@@ -223,7 +226,7 @@ def add_gitlab_credential(payload: dict):
         "token_type": token_type, "resource_id": resource_id, "remote_token_id": remote_token_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "last_validated_at": None, "last_validation_status": "not_checked",
-        "last_username": None, "last_error": None,
+        "last_username": None, "last_error": None, "enabled": True,
     }
     data.setdefault("gitlab_credentials", []).append(item)
     data["active_gitlab_credential_id"] = item["id"]
@@ -261,6 +264,17 @@ def update_gitlab_credential(credential_id: str, payload: dict):
         not str(item.get("resource_id", "")).isdigit() or not str(item.get("remote_token_id", "")).isdigit()
     ):
         raise ValueError("Project/group tokens require their GitLab resource ID and token ID.")
+    if "enabled" in payload:
+        item["enabled"] = bool(payload["enabled"])
+        if not item["enabled"] and data.get("active_gitlab_credential_id") == credential_id:
+            fallback = next((entry for entry in data.get("gitlab_credentials", [])
+                             if entry.get("id") != credential_id and entry.get("enabled", True)), None)
+            data["active_gitlab_credential_id"] = fallback.get("id") if fallback else None
+            data["gitlab_url"] = fallback.get("url", "") if fallback else ""
+            data["gitlab_token"] = fallback.get("token", "") if fallback else ""
+    host = urlparse(item.get("url", "")).hostname
+    if host and host.lower() not in data["git_allowed_hosts"]:
+        data["git_allowed_hosts"].append(host.lower())
     item["last_validation_status"], item["last_error"] = "not_checked", None
     _save_data(data)
     return next(row for row in _public_gitlab_credentials(data) if row["id"] == credential_id)
@@ -281,7 +295,7 @@ def _remove_credential(data: dict, credential_id: str):
         raise ValueError("GitLab credential was not found.")
     data["gitlab_credentials"] = remaining
     if data.get("active_gitlab_credential_id") == credential_id:
-        active = remaining[0] if remaining else None
+        active = next((entry for entry in remaining if entry.get("enabled", True)), None)
         data["active_gitlab_credential_id"] = active.get("id") if active else None
     active = next((entry for entry in remaining if entry.get("id") == data.get("active_gitlab_credential_id")), None)
     data["gitlab_url"] = active.get("url", "") if active else ""
