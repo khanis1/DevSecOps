@@ -46,6 +46,16 @@ def initialize():
           error TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_scan_jobs_created ON scan_jobs(created_at DESC);
+        CREATE TABLE IF NOT EXISTS finding_states(
+          project TEXT NOT NULL,
+          finding_id TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'Open',
+          assignee TEXT,
+          note TEXT,
+          risk_acceptance_until TEXT,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY(project, finding_id)
+        );
         """)
 
 def save_scan(project: str, revision: str, status: str, results: list[dict]) -> int:
@@ -123,3 +133,67 @@ def recover_interrupted_jobs() -> None:
             "UPDATE scan_jobs SET status='interrupted',updated_at=?,error=? WHERE status IN ('queued','running')",
             (now, "API process restarted before this scan job completed."),
         )
+
+
+def list_findings(limit: int = 1000) -> list[dict]:
+    initialize()
+    limit = max(1, min(int(limit), 5000))
+    with session() as db:
+        rows = db.execute(
+            "SELECT project,created_at,results_json FROM scans ORDER BY id DESC LIMIT 200"
+        ).fetchall()
+        states = {
+            (row["project"], row["finding_id"]): dict(row)
+            for row in db.execute("SELECT * FROM finding_states").fetchall()
+        }
+    items = {}
+    for row in rows:
+        project = row["project"]
+        for scanner in json.loads(row["results_json"]):
+            for finding in scanner.get("findings", []):
+                finding_id = finding.get("id")
+                if not finding_id:
+                    continue
+                key = (project, finding_id)
+                if key in items:
+                    continue
+                state = states.get(key, {})
+                items[key] = {
+                    **finding,
+                    "project": project,
+                    "status": state.get("status", "Open"),
+                    "assignee": state.get("assignee"),
+                    "triage_note": state.get("note"),
+                    "risk_acceptance_until": state.get("risk_acceptance_until"),
+                    "last_seen_at": row["created_at"],
+                    "updated_at": state.get("updated_at"),
+                }
+                if len(items) >= limit:
+                    return list(items.values())
+    return list(items.values())
+
+
+def update_finding_state(
+    project: str,
+    finding_id: str,
+    status: str,
+    assignee: str | None,
+    note: str | None,
+    risk_acceptance_until: str | None,
+) -> dict:
+    initialize()
+    now = datetime.now(timezone.utc).isoformat()
+    with session() as db:
+        db.execute(
+            """INSERT INTO finding_states(project,finding_id,status,assignee,note,risk_acceptance_until,updated_at)
+               VALUES(?,?,?,?,?,?,?)
+               ON CONFLICT(project,finding_id) DO UPDATE SET
+                 status=excluded.status,assignee=excluded.assignee,note=excluded.note,
+                 risk_acceptance_until=excluded.risk_acceptance_until,updated_at=excluded.updated_at""",
+            (project, finding_id, status, assignee, note, risk_acceptance_until, now),
+        )
+        row = db.execute(
+            "SELECT * FROM finding_states WHERE project=? AND finding_id=?",
+            (project, finding_id),
+        ).fetchone()
+    return dict(row)
