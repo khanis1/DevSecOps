@@ -140,3 +140,5 @@ Trivy also attempts a CycloneDX SBOM export; the Reports page exposes an SBOM do
 ## SAST rule configuration
 
 Semgrep rules are configured through `SEMGREP_CONFIGS`, a comma-separated list of registry packs or local rule paths. The default is `auto`; production teams should pin and review the rule packs used by their CI policy rather than relying indefinitely on a moving automatic ruleset. Semgrep metrics are disabled for scanner execution.
+
+The platform also ships a small reviewed Python security ruleset at `backend/rules/semgrep/sentinel-python.yml` covering high-risk subprocess shell execution, disabled TLS verification, unverified SSL contexts, and dynamic `eval`. These are baseline patterns, not a replacement for application-specific taint rules or manual review.
