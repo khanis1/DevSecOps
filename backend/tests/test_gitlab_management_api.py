@@ -48,8 +48,9 @@ def test_gitlab_project_inventory_and_access_token_revoke_api(tmp_path, monkeypa
     assert calls[-1][0:2] == ("DELETE", "/api/v4/projects/42/access_tokens/9")
 
 
-def test_multi_gitlab_credentials_selection_and_remote_revoke(configured_settings, monkeypatch):
+def test_multi_gitlab_credentials_selection_and_remote_revoke(configured_settings, tmp_path, monkeypatch):
     import httpx
+    monkeypatch.setattr(storage, "DB_PATH", tmp_path / "sentinel-multi-credentials.db")
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.delenv("API_ACCESS_TOKEN", raising=False)
     calls = []
