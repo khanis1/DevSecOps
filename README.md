@@ -64,7 +64,8 @@ This is an integration with CodeRabbit's GitHub review output. It does not reimp
 - `POST /api/v1/scans/dast` — run a ZAP passive baseline scan against an allowlisted URL.
 - `GET /api/v1/scans` and `GET /api/v1/scans/{id}` — scan history and evidence.
 - `GET /api/v1/reviews/github/{owner}/{repo}/{number}` — retrieve PR reviews and CodeRabbit comments.
-- `GET /api/v1/reports/{id}.pdf` — generate a multi-section PDF assessment.\n- `GET /api/v1/reports/{id}.sarif` — export SARIF 2.1.0 for compatible code-scanning systems.\n- `GET /api/v1/reports/{id}.sbom.json` — download the generated CycloneDX SBOM when Trivy completes SBOM generation.
+- `GET /api/v1/reports/{id}.pdf` — generate a multi-section PDF assessment.\n- `GET /api/v1/reports/{id}.sarif` — export SARIF 2.1.0 for compatible code-scanning systems.
+- `GET /api/v1/reports/{id}.sbom.json` — download the generated CycloneDX SBOM when Trivy completes SBOM generation.
 
 ## Tests and build
 
