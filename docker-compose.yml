@@ -13,6 +13,11 @@ services:
       ZAP_API_KEY: ${ZAP_API_KEY:?Set ZAP_API_KEY in .env}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?Generate SETTINGS_ENCRYPTION_KEY before startup}
+      API_ACCESS_TOKEN: ${API_ACCESS_TOKEN:-}
+      APP_ENV: ${APP_ENV:-development}
+      SEMGREP_CONFIGS: ${SEMGREP_CONFIGS:-auto}
+      SCAN_WORKERS: ${SCAN_WORKERS:-2}
+      SCAN_QUEUE_SIZE: ${SCAN_QUEUE_SIZE:-8}
     volumes:
       - ./workspace:/workspace:ro
       - sentinel-data:/data
