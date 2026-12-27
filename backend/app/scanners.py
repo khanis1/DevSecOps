@@ -183,7 +183,7 @@ def validate_dast_target(target):
     ):
         raise ValueError("Loopback, link-local, unspecified, multicast and reserved DAST addresses are blocked.")
     if any(not a.is_global for a in addresses) and not integration_settings.dast_private_targets_enabled():
-        raise ValueError("Private or non-global network targets are blocked. Enable the explicit private-network DAST option only for an authorized internal asset.")
+        raise ValueError("Private-network targets are blocked. Enable the explicit private-network DAST option only for an authorized internal asset.")
     if any(a.version == 6 and a.ipv4_mapped and not a.ipv4_mapped.is_global for a in addresses):
         raise ValueError("IPv4-mapped private DAST addresses are blocked.")
     return target
