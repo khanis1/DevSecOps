@@ -23,6 +23,7 @@ mkdir -p "$DATA_DIR" "$WORKSPACE_DIR"
 "$PYTHON_BIN" -m venv "$VENV_DIR"
 "$VENV_DIR/bin/python" -m pip install --upgrade pip wheel
 "$VENV_DIR/bin/pip" install -r "$ROOT_DIR/backend/requirements.txt" -r "$ROOT_DIR/backend/requirements-scanners.txt"
+export PATH="$VENV_DIR/bin:$PATH"
 
 install_scanner() {
   local name="$1"
