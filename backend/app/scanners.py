@@ -65,13 +65,19 @@ def _run_json(scanner, command, cwd, timeout=600):
         completed=subprocess.run(command,cwd=cwd,capture_output=True,text=True,timeout=timeout,check=False,
                                  env={**os.environ,"NO_COLOR":"1","CI":"true"})
         duration=time.monotonic()-started
-        if report.exists(): data=json.loads(report.read_text(encoding="utf-8"))
+        if completed.returncode not in (0, 1):
+            detail = (completed.stderr or completed.stdout or "No diagnostic output")[-1800:]
+            raise RuntimeError(f"{scanner} exited with code {completed.returncode}: {detail}")
+        if report.exists():
+            data = json.loads(report.read_text(encoding="utf-8"))
         else:
-            try: data=json.loads(completed.stdout or "{}")
-            except json.JSONDecodeError:
-                if completed.returncode in (0,1): data={}
-                else: raise RuntimeError(f"{scanner} exited {completed.returncode}: {(completed.stderr or completed.stdout)[-1800:]}")
-        return data,completed.stderr[-2000:],duration
+            try:
+                data = json.loads(completed.stdout or "")
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    f"{scanner} did not produce valid JSON output (exit code {completed.returncode})."
+                ) from exc
+        return data, completed.stderr[-2000:], duration
 
 def run_semgrep(root):
     try:
@@ -169,10 +175,17 @@ def validate_dast_target(target):
     except ValueError:
         try: addresses={ipaddress.ip_address(x[4][0]) for x in socket.getaddrinfo(host,parsed.port or (443 if parsed.scheme=="https" else 80))}
         except OSError as e: raise ValueError("Target DNS resolution failed.") from e
-    if any(a.is_loopback or a.is_link_local or a.is_unspecified or a.is_multicast for a in addresses):
-        raise ValueError("Loopback, link-local, unspecified and multicast DAST targets are always blocked.")
+    if not addresses:
+        raise ValueError("DAST target did not resolve to an address.")
+    if any(
+        a.is_loopback or a.is_link_local or a.is_unspecified or a.is_multicast or a.is_reserved
+        for a in addresses
+    ):
+        raise ValueError("Loopback, link-local, unspecified, multicast and reserved DAST addresses are blocked.")
     if any(not a.is_global for a in addresses) and not integration_settings.dast_private_targets_enabled():
-        raise ValueError("Private-network targets are blocked. Enable the explicit private-network DAST option only for an authorized internal asset.")
+        raise ValueError("Private or non-global network targets are blocked. Enable the explicit private-network DAST option only for an authorized internal asset.")
+    if any(a.version == 6 and a.ipv4_mapped and not a.ipv4_mapped.is_global for a in addresses):
+        raise ValueError("IPv4-mapped private DAST addresses are blocked.")
     return target
 
 def run_zap_baseline(target, active=False):
