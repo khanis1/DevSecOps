@@ -29,3 +29,18 @@ def test_loopback_is_blocked_even_with_private_opt_in(configured_settings):
     cfg.update_settings({"dast_allowed_hosts": ["127.0.0.1"], "dast_allow_private_targets": True})
     with pytest.raises(ValueError, match="Loopback"):
         validate_dast_target("http://127.0.0.1")
+
+
+def test_zap_scope_regex_matches_only_exact_target_host_and_port():
+    import re
+    from app.scanners import _dast_scope_regex
+
+    pattern = _dast_scope_regex("https://staging.example.com")
+    assert re.match(pattern, "https://staging.example.com")
+    assert re.match(pattern, "https://staging.example.com/login")
+    assert not re.match(pattern, "https://evil.staging.example.com")
+    assert not re.match(pattern, "https://staging.example.com.evil.test")
+
+    custom_port = _dast_scope_regex("https://staging.example.com:8443")
+    assert re.match(custom_port, "https://staging.example.com:8443")
+    assert not re.match(custom_port, "https://staging.example.com")
