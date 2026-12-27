@@ -12,6 +12,7 @@ WORKDIR /app
 COPY requirements.txt requirements-scanners.txt ./
 RUN pip install --no-cache-dir -r requirements.txt -r requirements-scanners.txt
 COPY app ./app
+COPY rules ./rules
 RUN semgrep --version && gitleaks version && trivy --version && ruff --version && radon --version
 RUN useradd --create-home --uid 10001 appuser && mkdir -p /workspace /data && chown -R appuser:appuser /workspace /data /app
 USER appuser
