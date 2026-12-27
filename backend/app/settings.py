@@ -241,7 +241,9 @@ def add_gitlab_credential(payload: dict):
 
 def update_gitlab_credential(credential_id: str, payload: dict):
     data = _load()
-    item = _credential(data, credential_id)
+    item = next((entry for entry in data.get("gitlab_credentials", []) if entry.get("id") == credential_id), None)
+    if not item:
+        raise ValueError("GitLab credential was not found.")
     if "name" in payload:
         name = str(payload["name"]).strip()
         if not name or len(name) > 100:
@@ -370,7 +372,7 @@ def gitlab_credentials_for_host(host: str):
     active_id = data.get("active_gitlab_credential_id")
     ordered = sorted(credentials, key=lambda item: item.get("id") != active_id)
     for item in ordered:
-        if (urlparse(item.get("url", "")).hostname or "").lower() == host.lower():
+        if item.get("enabled", True) and (urlparse(item.get("url", "")).hostname or "").lower() == host.lower():
             return item["url"], item["token"]
     return None, None
 
