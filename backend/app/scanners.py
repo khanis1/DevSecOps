@@ -37,9 +37,11 @@ class ScanResult:
     duration_seconds: float
     findings: list[Finding]
     error: str | None = None
+    artifacts: dict[str, Any] | None = None
     def to_dict(self):
         return {"scanner":self.scanner,"status":self.status,"duration_seconds":self.duration_seconds,
-                "findings":[f.to_dict() for f in self.findings],"error":self.error}
+                "findings":[f.to_dict() for f in self.findings],"error":self.error,
+                "artifacts":self.artifacts or {}}
 
 def _severity(value):
     value = str(value or "INFO").upper()
@@ -126,7 +128,31 @@ def run_trivy(root):
                     "Potential secret detected. Secret contents are omitted.",severity=s.get("Severity"),
                     file_path=target,line=s.get("StartLine"),rule_id=s.get("RuleID"),
                     raw={k:v for k,v in s.items() if k.lower() not in {"match","secret"}}))
-        return ScanResult("trivy","completed",duration,findings,stderr or None)
+            for license_item in result.get("Licenses") or []:
+                findings.append(_finding("trivy","LICENSE",
+                    license_item.get("Name","License policy finding"),
+                    license_item.get("Severity") or "License detected.",
+                    severity=license_item.get("Severity","LOW"),
+                    file_path=target,package=license_item.get("PkgName"),
+                    rule_id=license_item.get("Category") or license_item.get("Name")))
+        sbom = None
+        sbom_error = None
+        sbom_duration = 0.0
+        try:
+            sbom, sbom_stderr, sbom_duration = _run_json(
+                "Trivy SBOM",
+                ["trivy","fs","--format","cyclonedx","--output","{report}",
+                 "--skip-dirs",".git,.venv,node_modules","."],
+                root, 900,
+            )
+            if not isinstance(sbom, dict) or sbom.get("bomFormat") != "CycloneDX":
+                raise RuntimeError("Trivy did not return a valid CycloneDX SBOM.")
+        except Exception as exc:
+            sbom_error = f"SBOM generation failed: {exc}"
+        status = "completed" if sbom is not None else "partial"
+        return ScanResult("trivy",status,duration+sbom_duration,findings,
+                          sbom_error or stderr or None,
+                          {"sbom_cyclonedx": sbom} if sbom is not None else {})
     except Exception as e: return ScanResult("trivy","failed",0,[],str(e))
 
 def run_ruff(root):
