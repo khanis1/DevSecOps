@@ -44,7 +44,7 @@ The backend image installs Semgrep, Gitleaks, Trivy, Ruff and Radon. OWASP ZAP r
 
 ## DAST authorization and network safety
 
-Set `DAST_ALLOWED_HOSTS` to a comma-separated list of explicitly approved public hostnames. The DAST adapter rejects targets outside this list and blocks targets resolving to private, loopback or link-local addresses. The default integration uses ZAP passive baseline checks. Active scans are available only when `DAST_ACTIVE_ENABLED=true` is set by the platform operator and the requester confirms written authorization and an approved test window. Active testing can affect target behavior and must be limited to approved staging assets.
+Set `DAST_ALLOWED_HOSTS` to a comma-separated list of explicitly approved public hostnames. The DAST adapter rejects targets outside this list and blocks targets resolving to private, loopback or link-local addresses. The ZAP adapter creates a per-scan context scoped to the exact allowlisted hostname and target port before spidering or active testing. The default integration uses ZAP passive baseline checks. Active scans are available only when `DAST_ACTIVE_ENABLED=true` is set by the platform operator and the requester confirms written authorization and an approved test window. Active testing can affect target behavior and must be limited to approved staging assets.
 
 Only test systems for which you have written authorization. Use staging, a defined test window, and an approved rollback plan. DNS validation in the application is not a substitute for network-level egress controls; production deployments must firewall the ZAP worker so it can reach only approved targets.
 
