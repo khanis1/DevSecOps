@@ -1,7 +1,8 @@
 """API access controls for Sentinel.
 
 Set API_ACCESS_TOKEN to a randomly generated value of at least 32 characters.
-Development may run without a token; production mode fails closed.
+A token is required by default. For local development only, ALLOW_UNAUTHENTICATED=true
+disables it; production mode ignores that setting.
 """
 from __future__ import annotations
 
@@ -18,6 +19,8 @@ def access_token_configured() -> bool:
 
 async def enforce_api_access(request: Request, call_next):
     path = request.url.path
+    if request.method == "OPTIONS":  # CORS preflight carries no credentials
+        return await call_next(request)
     protected = path.startswith("/api/v1/") or path in {"/docs", "/redoc", "/openapi.json"}
     if not protected:
         return await call_next(request)
@@ -26,12 +29,12 @@ async def enforce_api_access(request: Request, call_next):
     production = os.getenv("APP_ENV", "development").lower() == "production"
 
     if not expected:
-        if production:
-            return JSONResponse(
-                status_code=503,
-                content={"detail": "API_ACCESS_TOKEN must be configured before production startup."},
-            )
-        return await call_next(request)
+        if not production and os.getenv("ALLOW_UNAUTHENTICATED", "").lower() == "true":
+            return await call_next(request)
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "API_ACCESS_TOKEN is not configured on the server."},
+        )
 
     if len(expected) < 32:
         return JSONResponse(

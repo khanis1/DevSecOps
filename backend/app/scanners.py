@@ -1,6 +1,6 @@
 """Adapters for specialist security scanners and the OWASP ZAP daemon."""
 from __future__ import annotations
-import hashlib, json, os, shutil, socket, subprocess, time, ipaddress, re
+import hashlib, json, os, shutil, socket, subprocess, tempfile, time, ipaddress, re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -57,6 +57,14 @@ def _finding(scanner, category, title, description, **kwargs):
     return Finding(hashlib.sha256(stable.encode()).hexdigest()[:24],scanner,category,severity,
                    str(title)[:500],str(description)[:5000],**kwargs)
 
+_SENSITIVE_ENV = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|ENCRYPTION|GIT_CONFIG", re.I)
+
+def _scanner_env():
+    """Scanners parse untrusted repositories, so they never inherit platform secrets."""
+    env = {k: v for k, v in os.environ.items() if not _SENSITIVE_ENV.search(k)}
+    env.update({"NO_COLOR": "1", "CI": "true"})
+    return env
+
 def _run_json(scanner, command, cwd, timeout=600):
     if not shutil.which(command[0]): raise RuntimeError(f"{scanner} is not installed in the scanner worker.")
     import tempfile
@@ -65,7 +73,7 @@ def _run_json(scanner, command, cwd, timeout=600):
         report=Path(temp)/"report.json"
         command=[arg.replace("{report}",str(report)) for arg in command]
         completed=subprocess.run(command,cwd=cwd,capture_output=True,text=True,timeout=timeout,check=False,
-                                 env={**os.environ,"NO_COLOR":"1","CI":"true"})
+                                 env=_scanner_env())
         duration=time.monotonic()-started
         if completed.returncode not in (0, 1):
             detail = (completed.stderr or completed.stdout or "No diagnostic output")[-1800:]
@@ -83,17 +91,30 @@ def _run_json(scanner, command, cwd, timeout=600):
 
 def run_semgrep(root):
     try:
-        configs = [item.strip() for item in os.getenv("SEMGREP_CONFIGS", "auto").split(",") if item.strip()]
-        if not configs:
-            configs = ["auto"]
-        command = ["semgrep", "scan"]
-        for config in configs:
-            command.extend(["--config", config])
+        configs = [item.strip() for item in os.getenv("SEMGREP_CONFIGS", "p/default").split(",") if item.strip()]
+        # "auto" requires telemetry and always fails with --metrics=off.
+        configs = list(dict.fromkeys("p/default" if item == "auto" else item for item in configs))
         builtin_rules = Path(__file__).resolve().parent.parent / "rules" / "semgrep" / "sentinel-python.yml"
-        if builtin_rules.is_file():
-            command.extend(["--config", str(builtin_rules)])
-        command.extend(["--metrics=off", "--json", "--output", "{report}", "."])
-        data,stderr,duration=_run_json("Semgrep",command,root)
+        local = [str(builtin_rules)] if builtin_rules.is_file() else []
+
+        def execute(selected):
+            command = ["semgrep", "scan"]
+            for config in selected:
+                command.extend(["--config", config])
+            # The scanned repository must not be able to switch findings off.
+            command.extend(["--metrics=off", "--disable-version-check", "--disable-nosem", "--no-git-ignore",
+                            "--json", "--output", "{report}", "."])
+            return _run_json("Semgrep", command, root)
+
+        status, warning = "completed", None
+        try:
+            data,stderr,duration=execute(configs + local)
+        except Exception as exc:
+            if not configs or not local:
+                raise
+            data,stderr,duration=execute(local)
+            status = "partial"
+            warning = f"Rule packs {', '.join(configs)} failed, so only built-in rules ran. {str(exc)[-600:]}"
         findings=[]
         for item in data.get("results",[]):
             extra=item.get("extra",{}); meta=extra.get("metadata",{})
@@ -101,13 +122,19 @@ def run_semgrep(root):
                 extra.get("lines") or extra.get("message",""),severity=meta.get("severity",extra.get("severity","MEDIUM")),
                 file_path=item.get("path"),line=(item.get("start") or {}).get("line"),rule_id=item.get("check_id"),
                 references=meta.get("references",[]),raw=item))
-        return ScanResult("semgrep","completed",duration,findings,stderr or None)
+        return ScanResult("semgrep",status,duration,findings,warning or stderr or None)
     except Exception as e: return ScanResult("semgrep","failed",0,[],str(e))
 
 def run_gitleaks(root):
     try:
-        command = ["gitleaks", "git", "--report-format", "json", "--report-path", "{report}", "--no-banner", "--redact", "."] if (root / ".git").exists() else ["gitleaks", "dir", "--report-format", "json", "--report-path", "{report}", "--no-banner", "--redact", "."]
-        data,stderr,duration=_run_json("Gitleaks",command,root)
+        with tempfile.TemporaryDirectory(prefix="sentinel-gitleaks-config-") as config_dir:
+            config = Path(config_dir) / "gitleaks.toml"
+            config.write_text("[extend]\nuseDefault = true\n", encoding="utf-8")
+            mode = "git" if (root / ".git").exists() else "dir"
+            command = ["gitleaks", mode, "--config", str(config), "--gitleaks-ignore-path", config_dir,
+                       "--ignore-gitleaks-allow", "--report-format", "json", "--report-path", "{report}",
+                       "--no-banner", "--redact", "."]
+            data,stderr,duration=_run_json("Gitleaks",command,root)
         findings=[]
         for item in data if isinstance(data,list) else []:
             findings.append(_finding("gitleaks","SECRETS",item.get("Description") or item.get("RuleID","Secret detected"),
@@ -167,7 +194,7 @@ def run_trivy(root):
 
 def run_ruff(root):
     try:
-        data,stderr,duration=_run_json("Ruff",["ruff","check","--output-format","json","--output-file","{report}","."],root)
+        data,stderr,duration=_run_json("Ruff",["ruff","check","--isolated","--ignore-noqa","--no-cache","--output-format","json","--output-file","{report}","."],root)
         findings=[_finding("ruff","CODE_QUALITY",x.get("message","Lint finding"),x.get("code",""),severity="LOW",
             file_path=x.get("filename"),line=(x.get("location") or {}).get("row"),rule_id=x.get("code"),raw=x)
             for x in (data if isinstance(data,list) else [])]
@@ -177,10 +204,14 @@ def run_ruff(root):
 def run_radon(root):
     """Measure Python cyclomatic complexity and maintainability; quality metrics are not security findings."""
     try:
-        cc, stderr1, duration1 = _run_json("Radon CC", ["radon", "cc", "-j", "-s", "."], root)
-        mi, stderr2, duration2 = _run_json("Radon MI", ["radon", "mi", "-j", "."], root)
+        cc, stderr1, duration1 = _run_json("Radon CC", ["radon", "cc", "-j", "-s", "-e", "__none__", "-i", "__none__", "."], root)
+        mi, stderr2, duration2 = _run_json("Radon MI", ["radon", "mi", "-j", "-e", "__none__", "-i", "__none__", "."], root)
         findings = []
+        skipped = set()
         for file_path, blocks in (cc or {}).items():
+            if isinstance(blocks, dict):
+                skipped.add(file_path)
+                continue
             for block in blocks:
                 complexity = int(block.get("complexity", 0))
                 if complexity >= 10:
@@ -190,12 +221,18 @@ def run_radon(root):
                         severity="MEDIUM" if complexity >= 20 else "LOW", file_path=file_path,
                         line=block.get("lineno"), rule_id="radon.cc"))
         for file_path, metric in (mi or {}).items():
+            if "error" in metric:
+                skipped.add(file_path)
+                continue
             score = float(metric.get("mi", 100))
             if score < 50:
                 findings.append(_finding("radon", "CODE_QUALITY", "Low maintainability index",
                     f"Maintainability index is {score:.1f}/100 (rank {metric.get('rank', 'unknown')}).",
                     severity="LOW", file_path=file_path, rule_id="radon.mi"))
-        return ScanResult("radon", "completed", duration1 + duration2, findings, (stderr1 + stderr2) or None)
+        error = (stderr1 + stderr2) or None
+        if skipped:
+            error = f"Could not parse {len(skipped)} file(s): " + ", ".join(sorted(skipped)[:10])
+        return ScanResult("radon", "partial" if skipped else "completed", duration1 + duration2, findings, error)
     except Exception as e:
         return ScanResult("radon", "failed", 0, [], str(e))
 
@@ -373,7 +410,71 @@ def run_zap_baseline(target, active=False):
             "failed", time.monotonic() - started, [], str(exc),
         )
 
+# Files a repository could use to hide its own findings. Removed from the scan copy only.
+_SUPPRESSION_FILES = {
+    ".gitleaks.toml", ".gitleaksignore", ".semgrepignore", ".trivyignore", ".trivyignore.yaml",
+    "trivy.yaml", "trivy-secret.yaml", "ruff.toml", ".ruff.toml", "radon.cfg", "setup.cfg",
+}
+
+def _remove_suppression_files(root: Path) -> list[str]:
+    removed = []
+    for directory, subdirectories, files in os.walk(root, followlinks=False):
+        subdirectories[:] = [name for name in subdirectories if name != ".git"]
+        for name in files:
+            if name in _SUPPRESSION_FILES:
+                path = Path(directory) / name
+                path.unlink()
+                if name != "setup.cfg":
+                    removed.append(path.relative_to(root).as_posix())
+    return sorted(removed)
+
+def _relative_path(value: str, root: Path) -> str:
+    path = Path(value)
+    if path.is_absolute():
+        for base in (root, root.resolve()):
+            if path.is_relative_to(base):
+                return path.relative_to(base).as_posix()
+    return path.as_posix()
+
+def _line_text(root: Path, finding: Finding, cache: dict) -> str:
+    if not finding.file_path or not finding.line:
+        return ""
+    path = (root / finding.file_path).resolve()
+    if path not in cache:
+        cache[path] = []
+        if path.is_relative_to(root.resolve()) and path.is_file() and path.stat().st_size < 2_000_000:
+            cache[path] = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    lines = cache[path]
+    text = lines[finding.line - 1] if 0 < finding.line <= len(lines) else ""
+    if finding.category == "SECRETS":
+        text = re.split(r"[=:]", text, maxsplit=1)[0]  # never derive IDs from a secret value
+    return " ".join(text.split())
+
+def _stabilize(root: Path, results: list[ScanResult]) -> None:
+    """Use repository-relative paths and IDs that survive new checkouts and moved lines."""
+    cache, seen = {}, {}
+    for result in results:
+        for finding in sorted(result.findings, key=lambda f: (f.file_path or "", f.line or 0)):
+            if finding.file_path:
+                finding.file_path = _relative_path(finding.file_path, root)
+            parts = [finding.scanner, finding.category, finding.rule_id, finding.file_path,
+                     finding.cve, finding.package, finding.url, finding.title, _line_text(root, finding, cache)]
+            stable = "|".join(str(part or "") for part in parts)
+            seen[stable] = seen.get(stable, 0) + 1
+            finding.id = hashlib.sha256(f"{stable}|{seen[stable]}".encode()).hexdigest()[:24]
+
 def run_repository_scans(root, selected):
     runners={"semgrep":run_semgrep,"gitleaks":run_gitleaks,"trivy":run_trivy,"ruff":run_ruff,"radon":run_radon}
-    return [runners[name](root) if name in runners else ScanResult(name,"unsupported",0,[],"Unknown scanner.")
-            for name in selected]
+    with tempfile.TemporaryDirectory(prefix="sentinel-scan-copy-") as temp:
+        source = Path(temp) / "source"
+        shutil.copytree(root, source, symlinks=True)
+        removed = _remove_suppression_files(source)
+        results = [runners[name](source) if name in runners else ScanResult(name,"unsupported",0,[],"Unknown scanner.")
+                   for name in selected]
+        policy = [_finding("sentinel-policy", "SAST", f"Repository scanner ignore file was not applied: {name}",
+                           "The platform ignored this file so the repository cannot hide its own findings.",
+                           severity="INFO", file_path=name, rule_id="sentinel.suppression-file")
+                  for name in removed]
+        results.append(ScanResult("sentinel-policy", "completed", 0.0, policy))
+        _stabilize(source, results)
+        return results

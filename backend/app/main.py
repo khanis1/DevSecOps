@@ -343,7 +343,7 @@ def _execute_repository_job(job_id: int, payload: dict):
         serialized = [result.to_dict() for result in results]
         project_name = request.repository_url or str(Path(request.repository_path).resolve())
         scan_status = "completed" if all(result.status == "completed" for result in results) else "partial"
-        scan_id = save_scan(project_name, "", scan_status, serialized)
+        scan_id = save_scan(project_name, request.branch or "", scan_status, serialized)
         update_job(job_id, "completed", scan_id=scan_id)
     except Exception as exc:
         update_job(job_id, "failed", error=str(exc)[:1000])

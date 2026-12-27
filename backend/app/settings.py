@@ -1,9 +1,11 @@
 """Encrypted, persistent integration settings for Sentinel."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
+import socket
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -105,6 +107,9 @@ def update_settings(payload: dict):
             parsed = urlparse(url)
             if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.port not in (None, 443):
                 raise ValueError("GitLab instance must be an HTTPS origin, for example https://gitlab.example.com.")
+            _reject_unsafe_address(parsed.hostname)
+            if data["gitlab_url"] and url != data["gitlab_url"] and not payload.get("gitlab_token"):
+                data["gitlab_token"] = ""  # never carry a token to a different server
             data["gitlab_url"] = url
     if payload.get("gitlab_token") and not data.get("gitlab_credentials"):
         data["gitlab_token"] = payload["gitlab_token"].strip()
@@ -159,7 +164,23 @@ def _validate_gitlab_url(value: str) -> str:
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError("GitLab URL must be an HTTPS instance URL without embedded credentials or query parameters.")
+    _reject_unsafe_address(parsed.hostname)
     return url
+
+
+def _reject_unsafe_address(host: str) -> None:
+    """Block loopback and cloud-metadata targets. Private networks stay allowed for self-managed GitLab."""
+    try:
+        addresses = {ipaddress.ip_address(host)}
+    except ValueError:
+        try:
+            addresses = {ipaddress.ip_address(x[4][0].split("%")[0]) for x in socket.getaddrinfo(host, 443)}
+        except OSError:
+            return  # unresolvable hosts cannot receive a token
+    if host.lower() == "localhost" or any(
+        a.is_loopback or a.is_link_local or a.is_unspecified or a.is_multicast for a in addresses
+    ):
+        raise ValueError("Loopback and link-local GitLab addresses are blocked.")
 
 
 def _public_gitlab_credentials(data: dict | None = None):
@@ -250,7 +271,10 @@ def update_gitlab_credential(credential_id: str, payload: dict):
             raise ValueError("Credential name is required and must be 100 characters or fewer.")
         item["name"] = name
     if "url" in payload:
-        item["url"] = _validate_gitlab_url(payload["url"])
+        url = _validate_gitlab_url(payload["url"])
+        if url != item.get("url") and not str(payload.get("token") or "").strip():
+            raise ValueError("Enter the access token again when you change the GitLab URL.")
+        item["url"] = url
     if payload.get("token"):
         item["token"] = str(payload["token"]).strip()
     if "token_type" in payload:

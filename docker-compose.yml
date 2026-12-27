@@ -13,16 +13,16 @@ services:
       ZAP_API_KEY: ${ZAP_API_KEY:?Set ZAP_API_KEY in .env}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?Generate SETTINGS_ENCRYPTION_KEY before startup}
-      API_ACCESS_TOKEN: ${API_ACCESS_TOKEN:-}
+      API_ACCESS_TOKEN: ${API_ACCESS_TOKEN:?Set a random API_ACCESS_TOKEN of 32+ characters in .env}
       APP_ENV: ${APP_ENV:-development}
-      SEMGREP_CONFIGS: ${SEMGREP_CONFIGS:-auto}
+      SEMGREP_CONFIGS: ${SEMGREP_CONFIGS:-p/default}
       SCAN_WORKERS: ${SCAN_WORKERS:-2}
       SCAN_QUEUE_SIZE: ${SCAN_QUEUE_SIZE:-8}
     volumes:
       - ./workspace:/workspace:ro
       - sentinel-data:/data
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       - zap
     restart: unless-stopped
@@ -38,7 +38,7 @@ services:
       args:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
     ports:
-      - "5173:80"
+      - "127.0.0.1:5173:80"
     depends_on:
       - api
     restart: unless-stopped
