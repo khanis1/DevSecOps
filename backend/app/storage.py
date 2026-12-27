@@ -197,7 +197,8 @@ def update_finding_state(
             """INSERT INTO finding_states(project,finding_id,status,assignee,note,risk_acceptance_until,updated_at)
                VALUES(?,?,?,?,?,?,?)
                ON CONFLICT(project,finding_id) DO UPDATE SET
-                 status=excluded.status,assignee=excluded.assignee,note=excluded.note,
+                 status=excluded.status,assignee=COALESCE(excluded.assignee,finding_states.assignee),
+                 note=COALESCE(excluded.note,finding_states.note),
                  risk_acceptance_until=excluded.risk_acceptance_until,updated_at=excluded.updated_at""",
             (project, finding_id, status, assignee, note, risk_acceptance_until, now),
         )
