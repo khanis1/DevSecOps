@@ -89,6 +89,9 @@ def run_semgrep(root):
         command = ["semgrep", "scan"]
         for config in configs:
             command.extend(["--config", config])
+        builtin_rules = Path(__file__).resolve().parent.parent / "rules" / "semgrep" / "sentinel-python.yml"
+        if builtin_rules.is_file():
+            command.extend(["--config", str(builtin_rules)])
         command.extend(["--metrics=off", "--json", "--output", "{report}", "."])
         data,stderr,duration=_run_json("Semgrep",command,root)
         findings=[]
