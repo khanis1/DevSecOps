@@ -9,8 +9,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=gitleaks-builder /go/bin/gitleaks /usr/local/bin/gitleaks
 COPY --from=trivy-builder /usr/local/bin/trivy /usr/local/bin/trivy
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt semgrep ruff radon
+COPY requirements.txt requirements-scanners.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-scanners.txt
 COPY app ./app
 RUN semgrep --version && gitleaks version && trivy --version && ruff --version && radon --version
 RUN useradd --create-home --uid 10001 appuser && mkdir -p /workspace /data && chown -R appuser:appuser /workspace /data /app
