@@ -161,18 +161,26 @@ def gitlab_project_tokens(project_id: int):
     if project_id < 1:
         raise HTTPException(status_code=400, detail="Invalid GitLab project ID.")
     try:
-        response = integration_settings.gitlab_api_request(
-            "GET", f"/api/v4/projects/{project_id}/access_tokens",
-            {"per_page": 100, "page": 1},
-        )
-        tokens = [{
-            "id": item.get("id"), "name": item.get("name"),
-            "scopes": item.get("scopes", []), "user_id": item.get("user_id"),
-            "created_at": item.get("created_at"), "expires_at": item.get("expires_at"),
-            "active": item.get("active"), "revoked": item.get("revoked"),
-            "access_level": item.get("access_level"),
-        } for item in response.json()]
-        return {"items": tokens}
+        tokens = []
+        page = 1
+        next_page = None
+        while page <= 10:
+            response = integration_settings.gitlab_api_request(
+                "GET", f"/api/v4/projects/{project_id}/access_tokens",
+                {"per_page": 100, "page": page},
+            )
+            tokens.extend([{
+                "id": item.get("id"), "name": item.get("name"),
+                "scopes": item.get("scopes", []), "user_id": item.get("user_id"),
+                "created_at": item.get("created_at"), "expires_at": item.get("expires_at"),
+                "active": item.get("active"), "revoked": item.get("revoked"),
+                "access_level": item.get("access_level"),
+            } for item in response.json()])
+            next_page = response.headers.get("X-Next-Page") or None
+            if not next_page:
+                break
+            page = int(next_page)
+        return {"items": tokens, "truncated": bool(next_page), "next_page": next_page}
     except (RuntimeError, ValueError, httpx.HTTPError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
