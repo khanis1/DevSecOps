@@ -69,8 +69,17 @@ def list_scans(limit: int = 50) -> list[dict]:
     initialize()
     limit = max(1, min(int(limit), 200))
     with session() as db:
-        rows = db.execute("SELECT id,project,revision,created_at,status FROM scans ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        return [dict(row) for row in rows]
+        rows = db.execute("SELECT id,project,revision,created_at,status,results_json FROM scans ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            results = json.loads(item.pop("results_json"))
+            item["has_sbom"] = any(
+                bool((result.get("artifacts") or {}).get("sbom_cyclonedx"))
+                for result in results
+            )
+            items.append(item)
+        return items
 
 def get_scan(scan_id: int) -> dict | None:
     initialize()
