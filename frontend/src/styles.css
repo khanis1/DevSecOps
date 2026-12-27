@@ -606,3 +606,11 @@ footer { border-color: var(--line) !important; color: var(--text-muted) !importa
     transition-duration: .01ms !important;
   }
 }
+
+:root[data-theme="light"] .severity.critical { color: #B91C1C !important; background: #FEE2E2 !important; }
+:root[data-theme="light"] .severity.high { color: #C2410C !important; background: #FFEDD5 !important; }
+:root[data-theme="light"] .severity.medium { color: #854D0E !important; background: #FEF3C7 !important; }
+:root[data-theme="light"] .severity.low { color: #1D4ED8 !important; background: #DBEAFE !important; }
+:root[data-theme="light"] .token-status.active { color: #047857 !important; }
+:root[data-theme="light"] .token-status.inactive { color: #B91C1C !important; }
+:root[data-theme="light"] .credential-error, :root[data-theme="light"] .job-error { color: #B91C1C !important; }
