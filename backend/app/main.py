@@ -124,6 +124,7 @@ class GitLabCredentialCreateRequest(BaseModel):
     token_type: str = "personal"
     resource_id: str = ""
     remote_token_id: str = ""
+    enabled: bool = True
 
 
 class GitLabCredentialUpdateRequest(BaseModel):
@@ -133,6 +134,7 @@ class GitLabCredentialUpdateRequest(BaseModel):
     token_type: str | None = None
     resource_id: str | None = None
     remote_token_id: str | None = None
+    enabled: bool | None = None
 
 @app.put("/api/v1/settings")
 def write_settings(request: IntegrationSettingsRequest):
