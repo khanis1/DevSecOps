@@ -7,7 +7,7 @@ Sentinel is a security-operations workbench that orchestrates established scanni
 | Capability | Engine | Coverage |
 |---|---|---|
 | SAST | Semgrep | Static source-code security rules |
-| SCA | Trivy | Dependency CVEs and vulnerable package versions |
+| SCA | Trivy | Dependency CVEs, license signals, and CycloneDX SBOM export |
 | Secrets | Gitleaks + Trivy | Credential and secret detection; secret values are excluded from stored findings |
 | IaC | Trivy | Infrastructure and configuration misconfiguration checks |
 | DAST | OWASP ZAP | Passive baseline testing against explicitly allowlisted public web targets |
@@ -64,7 +64,7 @@ This is an integration with CodeRabbit's GitHub review output. It does not reimp
 - `POST /api/v1/scans/dast` — run a ZAP passive baseline scan against an allowlisted URL.
 - `GET /api/v1/scans` and `GET /api/v1/scans/{id}` — scan history and evidence.
 - `GET /api/v1/reviews/github/{owner}/{repo}/{number}` — retrieve PR reviews and CodeRabbit comments.
-- `GET /api/v1/reports/{id}.pdf` — generate a multi-section PDF assessment.\n- `GET /api/v1/reports/{id}.sarif` — export SARIF 2.1.0 for compatible code-scanning systems.
+- `GET /api/v1/reports/{id}.pdf` — generate a multi-section PDF assessment.\n- `GET /api/v1/reports/{id}.sarif` — export SARIF 2.1.0 for compatible code-scanning systems.\n- `GET /api/v1/reports/{id}.sbom.json` — download the generated CycloneDX SBOM when Trivy completes SBOM generation.
 
 ## Tests and build
 
@@ -134,4 +134,4 @@ When `API_ACCESS_TOKEN` is set, API routes and OpenAPI documentation require `Au
 
 Repository and DAST scans are submitted as background jobs. The API returns a `job_id` immediately; query `GET /api/v1/jobs/{job_id}` for queued/running/completed/failed/interrupted state. Worker concurrency and queue capacity are controlled with `SCAN_WORKERS` and `SCAN_QUEUE_SIZE` (limits apply per API process). The supplied systemd unit uses one Uvicorn worker because the initial executor is process-local; scale horizontally only after moving jobs to a shared queue such as Redis/Celery. Jobs are persisted in SQLite; jobs still in flight when the API process restarts are marked interrupted rather than being reported as successful.
 
-Findings are available through `GET /api/v1/findings`. Use `PATCH /api/v1/findings/{finding_id}` to update status, assignee, and triage notes. Supported statuses are Open, In Progress, Resolved, False Positive, and Risk Accepted. Risk acceptance requires a current/future expiry date and a documented owner/justification from the dashboard. Triage state is keyed by project and finding ID, and survives subsequent scans.
+Trivy also attempts a CycloneDX SBOM export; the Reports page exposes an SBOM download when that artifact is available. License findings are normalized separately from CVE findings. Findings are available through `GET /api/v1/findings`. Use `PATCH /api/v1/findings/{finding_id}` to update status, assignee, and triage notes. Supported statuses are Open, In Progress, Resolved, False Positive, and Risk Accepted. Risk acceptance requires a current/future expiry date and a documented owner/justification from the dashboard. Triage state is keyed by project and finding ID, and survives subsequent scans.
