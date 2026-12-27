@@ -11,8 +11,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from datetime import date
 from .scanners import run_repository_scans, run_zap_baseline, validate_dast_target
-from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, recover_interrupted_jobs)
+from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, recover_interrupted_jobs, list_findings, update_finding_state)
 from .reporting import build_security_report
 from .github_reviews import fetch_pull_request_reviews
 from .sarif import build_sarif
@@ -84,6 +85,14 @@ class DastScanRequest(BaseModel):
     mode: str = Field(default="baseline", pattern="^(baseline|active)$")
     confirm_authorized: bool = False
 
+
+class FindingStateRequest(BaseModel):
+    project: str = Field(..., min_length=1, max_length=2048)
+    status: str = Field(..., pattern="^(Open|In Progress|Resolved|False Positive|Risk Accepted)$")
+    assignee: str | None = Field(default=None, max_length=200)
+    note: str | None = Field(default=None, max_length=4000)
+    risk_acceptance_until: date | None = None
+
 @app.on_event("startup")
 def startup():
     initialize()
@@ -136,6 +145,32 @@ def scanners():
 @app.get("/api/v1/scans")
 def scans():
     return {"items": list_scans()}
+
+
+@app.get("/api/v1/findings")
+def findings(limit: int = 1000):
+    return {"items": list_findings(limit)}
+
+
+@app.patch("/api/v1/findings/{finding_id}")
+def triage_finding(finding_id: str, request: FindingStateRequest):
+    existing = next(
+        (item for item in list_findings(5000)
+         if item.get("id") == finding_id and item.get("project") == request.project),
+        None,
+    )
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Finding was not found for this project.")
+    expiry = request.risk_acceptance_until
+    if request.status == "Risk Accepted":
+        if expiry is None or expiry < date.today():
+            raise HTTPException(status_code=400, detail="Risk acceptance requires a current or future expiry date.")
+    elif expiry is not None:
+        raise HTTPException(status_code=400, detail="An expiry date is only valid for Risk Accepted findings.")
+    return update_finding_state(
+        request.project, finding_id, request.status, request.assignee,
+        request.note, expiry.isoformat() if expiry else None,
+    )
 
 @app.get("/api/v1/scans/{scan_id}")
 def scan_detail(scan_id: int):
