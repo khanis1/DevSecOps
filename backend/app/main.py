@@ -17,10 +17,12 @@ from .reporting import build_security_report
 from .github_reviews import fetch_pull_request_reviews
 from .sarif import build_sarif
 from . import settings as integration_settings
+from .security import enforce_api_access
 import json
 
 app = FastAPI(title="Sentinel DevSecOps API", version="2.1.0",
               description="Unified SAST, SCA, secrets, DAST, quality and pull-request review orchestration.")
+app.middleware("http")(enforce_api_access)
 origins = [x.strip() for x in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if x.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
                    allow_methods=["GET", "POST", "PUT"], allow_headers=["*"])
