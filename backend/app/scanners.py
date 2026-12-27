@@ -224,6 +224,17 @@ def validate_dast_target(target):
         raise ValueError("IPv4-mapped private DAST addresses are blocked.")
     return target
 
+def _dast_scope_regex(target: str) -> str:
+    parsed = urlparse(target)
+    host_pattern = re.escape(parsed.hostname or "")
+    if parsed.port:
+        port_pattern = f":{parsed.port}"
+    else:
+        default_port = 443 if parsed.scheme == "https" else 80
+        port_pattern = f"(?::{default_port})?"
+    return f"^{re.escape(parsed.scheme)}://{host_pattern}{port_pattern}(?:/.*)?$"
+
+
 def run_zap_baseline(target, active=False):
     started = time.monotonic()
     base = os.getenv("ZAP_API_URL", "http://zap:8080").rstrip("/")
@@ -231,14 +242,7 @@ def run_zap_baseline(target, active=False):
     context_name = None
     try:
         target = validate_dast_target(target)
-        parsed = urlparse(target)
-        host_pattern = re.escape(parsed.hostname or "")
-        if parsed.port:
-            port_pattern = f":{parsed.port}"
-        else:
-            default_port = 443 if parsed.scheme == "https" else 80
-            port_pattern = f"(?::{default_port})?"
-        scope_regex = f"^{re.escape(parsed.scheme)}://{host_pattern}{port_pattern}(?:/.*)?$"
+        scope_regex = _dast_scope_regex(target)
         context_name = "sentinel-" + __import__("uuid").uuid4().hex[:12]
 
         with httpx.Client(timeout=20) as client:
