@@ -40,12 +40,10 @@ def _validate_git_url(value: str) -> str:
     allowed = integration_settings.allowed_git_hosts()
     scp = re.fullmatch(r"git@([A-Za-z0-9.-]+):([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)", value)
     if scp:
-        if scp.group(1).lower() not in allowed:
-            raise HTTPException(status_code=400, detail="Git host is not allowlisted.")
-        return value
+        raise HTTPException(status_code=400, detail="SSH clone URLs are disabled; use HTTPS with a scoped access token.")
     parsed = urlparse(value)
     if parsed.scheme != "https" or not parsed.hostname or parsed.hostname.lower() not in allowed:
-        raise HTTPException(status_code=400, detail="Use an HTTPS or SSH URL from an allowlisted Git host.")
+        raise HTTPException(status_code=400, detail="Use an HTTPS URL from an allowlisted Git host.")
     if parsed.username or parsed.password or parsed.port not in (None, 443) or parsed.query or parsed.fragment:
         raise HTTPException(status_code=400, detail="Embedded credentials, custom ports, query strings and fragments are not allowed.")
     if not re.fullmatch(r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+(?:\.git)?/?", parsed.path):
@@ -60,7 +58,7 @@ def _clone_repository(repository_url: str, branch_name: str | None, destination:
     if branch_name:
         command += ["--branch", branch_name]
     command += [safe_url, str(destination)]
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "https:ssh"}
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "https"}
     parsed_url = urlparse(safe_url.replace("git@", "https://", 1).replace(":", "/", 1) if safe_url.startswith("git@") else safe_url)
     host = parsed_url.hostname or (re.match(r"git@([^:]+):", safe_url).group(1) if safe_url.startswith("git@") else "")
     gitlab_url, gitlab_token = integration_settings.gitlab_credentials_for_host(host)
