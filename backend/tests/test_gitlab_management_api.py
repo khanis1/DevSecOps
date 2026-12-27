@@ -93,6 +93,12 @@ def test_multi_gitlab_credentials_selection_and_remote_revoke(configured_setting
         assert projects.status_code == 200
         assert calls[-1][1] == "https://gitlab.prod.example.com/api/v4/projects"
 
+        selected = client.post("/api/v1/gitlab/credentials/" + first_id + "/select")
+        assert selected.status_code == 200
+        dynamic_projects = client.get("/api/v1/gitlab/projects")
+        assert dynamic_projects.status_code == 200
+        assert calls[-1][1] == "https://gitlab.prod.example.com/api/v4/projects"
+
         tested = client.post("/api/v1/gitlab/credentials/" + first_id + "/test")
         assert tested.status_code == 200
         assert tested.json()["username"] == "operator"
@@ -105,3 +111,14 @@ def test_multi_gitlab_credentials_selection_and_remote_revoke(configured_setting
 
         remaining = client.get("/api/v1/gitlab/credentials").json()
         assert [item["id"] for item in remaining["items"]] == [first_id]
+        disabled = client.put("/api/v1/gitlab/credentials/" + first_id, json={"enabled": False})
+        assert disabled.status_code == 200
+        assert disabled.json()["credential"]["enabled"] is False
+        rejected = client.post("/api/v1/gitlab/credentials/" + first_id + "/select")
+        assert rejected.status_code == 404
+        enabled = client.put("/api/v1/gitlab/credentials/" + first_id, json={"enabled": True})
+        assert enabled.status_code == 200
+        assert enabled.json()["credential"]["enabled"] is True
+        removed = client.delete("/api/v1/gitlab/credentials/" + first_id)
+        assert removed.status_code == 200
+        assert removed.json()["deleted_locally"] is True
