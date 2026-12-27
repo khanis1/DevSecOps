@@ -1,0 +1,54 @@
+rules:
+  - id: sentinel.python.subprocess-shell-true
+    patterns:
+      - pattern: subprocess.$FUNC(..., shell=True, ...)
+    message: >-
+      Shell execution through subprocess can turn untrusted input into command
+      execution. Prefer an argument list with shell=False and validate each argument.
+    languages: [python]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: "CWE-78"
+      owasp: "A03:2021"
+      confidence: MEDIUM
+      likelihood: HIGH
+      impact: HIGH
+
+  - id: sentinel.python.requests-tls-verification-disabled
+    pattern: requests.$METHOD(..., verify=False, ...)
+    message: TLS certificate verification is disabled. Validate the server certificate instead of suppressing verification.
+    languages: [python]
+    severity: WARNING
+    metadata:
+      category: security
+      cwe: "CWE-295"
+      owasp: "A07:2021"
+      confidence: HIGH
+      likelihood: MEDIUM
+      impact: HIGH
+
+  - id: sentinel.python.unverified-ssl-context
+    pattern: ssl._create_unverified_context(...)
+    message: An unverified TLS context disables peer certificate validation.
+    languages: [python]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: "CWE-295"
+      confidence: HIGH
+      likelihood: MEDIUM
+      impact: HIGH
+
+  - id: sentinel.python.dynamic-eval
+    pattern: eval(...)
+    message: Dynamic evaluation can execute attacker-controlled Python expressions. Replace it with an explicit parser or safe dispatch.
+    languages: [python]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: "CWE-95"
+      owasp: "A03:2021"
+      confidence: MEDIUM
+      likelihood: MEDIUM
+      impact: HIGH

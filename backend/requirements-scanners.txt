@@ -1,0 +1,4 @@
+# Scanner CLIs installed into the native Python virtual environment and backend image.
+semgrep>=1.90,<2
+ruff>=0.9,<1
+radon>=6,<7

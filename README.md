@@ -7,7 +7,7 @@ Sentinel is a security-operations workbench that orchestrates established scanni
 | Capability | Engine | Coverage |
 |---|---|---|
 | SAST | Semgrep | Static source-code security rules |
-| SCA | Trivy | Dependency CVEs and vulnerable package versions |
+| SCA | Trivy | Dependency CVEs, license signals, and CycloneDX SBOM export |
 | Secrets | Gitleaks + Trivy | Credential and secret detection; secret values are excluded from stored findings |
 | IaC | Trivy | Infrastructure and configuration misconfiguration checks |
 | DAST | OWASP ZAP | Passive baseline testing against explicitly allowlisted public web targets |
@@ -44,7 +44,7 @@ The backend image installs Semgrep, Gitleaks, Trivy, Ruff and Radon. OWASP ZAP r
 
 ## DAST authorization and network safety
 
-Set `DAST_ALLOWED_HOSTS` to a comma-separated list of explicitly approved public hostnames. The DAST adapter rejects targets outside this list and blocks targets resolving to private, loopback or link-local addresses. The default integration uses ZAP passive baseline checks. Active scans are available only when `DAST_ACTIVE_ENABLED=true` is set by the platform operator and the requester confirms written authorization and an approved test window. Active testing can affect target behavior and must be limited to approved staging assets.
+Set `DAST_ALLOWED_HOSTS` to a comma-separated list of explicitly approved public hostnames. The DAST adapter rejects targets outside this list and blocks targets resolving to private, loopback or link-local addresses. The ZAP adapter creates a per-scan context scoped to the exact allowlisted hostname and target port before spidering or active testing. The default integration uses ZAP passive baseline checks. Active scans are available only when `DAST_ACTIVE_ENABLED=true` is set by the platform operator and the requester confirms written authorization and an approved test window. Active testing can affect target behavior and must be limited to approved staging assets.
 
 Only test systems for which you have written authorization. Use staging, a defined test window, and an approved rollback plan. DNS validation in the application is not a substitute for network-level egress controls; production deployments must firewall the ZAP worker so it can reach only approved targets.
 
@@ -65,6 +65,7 @@ This is an integration with CodeRabbit's GitHub review output. It does not reimp
 - `GET /api/v1/scans` and `GET /api/v1/scans/{id}` — scan history and evidence.
 - `GET /api/v1/reviews/github/{owner}/{repo}/{number}` — retrieve PR reviews and CodeRabbit comments.
 - `GET /api/v1/reports/{id}.pdf` — generate a multi-section PDF assessment.\n- `GET /api/v1/reports/{id}.sarif` — export SARIF 2.1.0 for compatible code-scanning systems.
+- `GET /api/v1/reports/{id}.sbom.json` — download the generated CycloneDX SBOM when Trivy completes SBOM generation.
 
 ## Tests and build
 
@@ -112,3 +113,32 @@ python -c "import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_b
 Keep this key backed up securely. Losing it makes saved integration credentials unreadable. Do not commit `.env` or the key to source control.
 
 For private GitLab repositories, use an HTTPS clone URL and allowlist the exact GitLab hostname. DAST only accepts hosts explicitly listed in Settings. Private/internal DAST targets are blocked unless the operator explicitly enables the advanced private-network option; active DAST remains disabled unless enabled in the deployment environment and requires per-scan authorization confirmation.
+
+## Native Linux deployment (without Docker)
+
+Docker is optional. On Ubuntu 22.04/24.04 or a compatible Linux host, install Python 3.11+ and Node.js 22+, then run:
+
+```bash
+chmod +x scripts/install-native.sh
+./scripts/install-native.sh
+```
+
+The script installs the Python backend plus Semgrep, Ruff and Radon into a virtual environment. Install Gitleaks and Trivy using their official signed package repositories / release instructions, and run OWASP ZAP as a separate daemon; configure ZAP_API_URL and ZAP_API_KEY. Verify binary provenance and pin versions in production. The script creates local data/workspace directories and does not install Docker. Configure `.env` before starting the API. For production, set `APP_ENV=production` and a unique `API_ACCESS_TOKEN` with at least 32 characters. Configure a reverse proxy with TLS and restrict the API and ZAP daemon to trusted networks.
+
+A hardened systemd unit template is available at `deploy/sentinel-api.service`. Review paths, service user, environment file, scanner access, and filesystem permissions before enabling it.
+
+## API access control
+
+When `API_ACCESS_TOKEN` is set, API routes and OpenAPI documentation require `Authorization: Bearer <token>` (or `X-API-Key`). The dashboard Settings page accepts the token for the current browser tab session. Production mode fails closed if the token is missing or shorter than 32 characters. The health endpoint remains unauthenticated for liveness probes. This single-token control is a deployment safeguard, not a replacement for OIDC/SSO, RBAC, or tenant isolation.
+
+## Scan jobs and finding lifecycle
+
+Repository and DAST scans are submitted as background jobs. The API returns a `job_id` immediately; query `GET /api/v1/jobs/{job_id}` for queued/running/completed/failed/interrupted state. Worker concurrency and queue capacity are controlled with `SCAN_WORKERS` and `SCAN_QUEUE_SIZE` (limits apply per API process). The supplied systemd unit uses one Uvicorn worker because the initial executor is process-local; scale horizontally only after moving jobs to a shared queue such as Redis/Celery. Jobs are persisted in SQLite; jobs still in flight when the API process restarts are marked interrupted rather than being reported as successful.
+
+Trivy also attempts a CycloneDX SBOM export; the Reports page exposes an SBOM download when that artifact is available. License findings are normalized separately from CVE findings. Findings are available through `GET /api/v1/findings`. Use `PATCH /api/v1/findings/{finding_id}` to update status, assignee, and triage notes. Supported statuses are Open, In Progress, Resolved, False Positive, and Risk Accepted. Risk acceptance requires a current/future expiry date and a documented owner/justification from the dashboard. Triage state is keyed by project and finding ID, and survives subsequent scans.
+
+## SAST rule configuration
+
+Semgrep rules are configured through `SEMGREP_CONFIGS`, a comma-separated list of registry packs or local rule paths. The default is `auto`; production teams should pin and review the rule packs used by their CI policy rather than relying indefinitely on a moving automatic ruleset. Semgrep metrics are disabled for scanner execution.
+
+The platform also ships a small reviewed Python security ruleset at `backend/rules/semgrep/sentinel-python.yml` covering high-risk subprocess shell execution, disabled TLS verification, unverified SSL contexts, and dynamic `eval`. These are baseline patterns, not a replacement for application-specific taint rules or manual review.

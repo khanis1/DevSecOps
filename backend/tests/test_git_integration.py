@@ -2,9 +2,10 @@ import pytest
 from fastapi import HTTPException
 from app.main import _validate_git_url
 
-def test_git_url_allowlist_accepts_https_and_ssh():
+def test_git_url_allowlist_accepts_https_only():
     assert _validate_git_url('https://github.com/example/project.git').endswith('project.git')
-    assert _validate_git_url('git@github.com:example/project.git').startswith('git@')
+    with pytest.raises(HTTPException):
+        _validate_git_url('git@github.com:example/project.git')
 
 def test_git_url_rejects_credentials_and_unapproved_hosts():
     with pytest.raises(HTTPException):

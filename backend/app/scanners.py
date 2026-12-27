@@ -37,9 +37,11 @@ class ScanResult:
     duration_seconds: float
     findings: list[Finding]
     error: str | None = None
+    artifacts: dict[str, Any] | None = None
     def to_dict(self):
         return {"scanner":self.scanner,"status":self.status,"duration_seconds":self.duration_seconds,
-                "findings":[f.to_dict() for f in self.findings],"error":self.error}
+                "findings":[f.to_dict() for f in self.findings],"error":self.error,
+                "artifacts":self.artifacts or {}}
 
 def _severity(value):
     value = str(value or "INFO").upper()
@@ -65,17 +67,33 @@ def _run_json(scanner, command, cwd, timeout=600):
         completed=subprocess.run(command,cwd=cwd,capture_output=True,text=True,timeout=timeout,check=False,
                                  env={**os.environ,"NO_COLOR":"1","CI":"true"})
         duration=time.monotonic()-started
-        if report.exists(): data=json.loads(report.read_text(encoding="utf-8"))
+        if completed.returncode not in (0, 1):
+            detail = (completed.stderr or completed.stdout or "No diagnostic output")[-1800:]
+            raise RuntimeError(f"{scanner} exited with code {completed.returncode}: {detail}")
+        if report.exists():
+            data = json.loads(report.read_text(encoding="utf-8"))
         else:
-            try: data=json.loads(completed.stdout or "{}")
-            except json.JSONDecodeError:
-                if completed.returncode in (0,1): data={}
-                else: raise RuntimeError(f"{scanner} exited {completed.returncode}: {(completed.stderr or completed.stdout)[-1800:]}")
-        return data,completed.stderr[-2000:],duration
+            try:
+                data = json.loads(completed.stdout or "")
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    f"{scanner} did not produce valid JSON output (exit code {completed.returncode})."
+                ) from exc
+        return data, completed.stderr[-2000:], duration
 
 def run_semgrep(root):
     try:
-        data,stderr,duration=_run_json("Semgrep",["semgrep","scan","--config","auto","--json","--output","{report}","."],root)
+        configs = [item.strip() for item in os.getenv("SEMGREP_CONFIGS", "auto").split(",") if item.strip()]
+        if not configs:
+            configs = ["auto"]
+        command = ["semgrep", "scan"]
+        for config in configs:
+            command.extend(["--config", config])
+        builtin_rules = Path(__file__).resolve().parent.parent / "rules" / "semgrep" / "sentinel-python.yml"
+        if builtin_rules.is_file():
+            command.extend(["--config", str(builtin_rules)])
+        command.extend(["--metrics=off", "--json", "--output", "{report}", "."])
+        data,stderr,duration=_run_json("Semgrep",command,root)
         findings=[]
         for item in data.get("results",[]):
             extra=item.get("extra",{}); meta=extra.get("metadata",{})
@@ -120,7 +138,31 @@ def run_trivy(root):
                     "Potential secret detected. Secret contents are omitted.",severity=s.get("Severity"),
                     file_path=target,line=s.get("StartLine"),rule_id=s.get("RuleID"),
                     raw={k:v for k,v in s.items() if k.lower() not in {"match","secret"}}))
-        return ScanResult("trivy","completed",duration,findings,stderr or None)
+            for license_item in result.get("Licenses") or []:
+                findings.append(_finding("trivy","LICENSE",
+                    license_item.get("Name","License policy finding"),
+                    license_item.get("Severity") or "License detected.",
+                    severity=license_item.get("Severity","LOW"),
+                    file_path=target,package=license_item.get("PkgName"),
+                    rule_id=license_item.get("Category") or license_item.get("Name")))
+        sbom = None
+        sbom_error = None
+        sbom_duration = 0.0
+        try:
+            sbom, sbom_stderr, sbom_duration = _run_json(
+                "Trivy SBOM",
+                ["trivy","fs","--format","cyclonedx","--output","{report}",
+                 "--skip-dirs",".git,.venv,node_modules","."],
+                root, 900,
+            )
+            if not isinstance(sbom, dict) or sbom.get("bomFormat") != "CycloneDX":
+                raise RuntimeError("Trivy did not return a valid CycloneDX SBOM.")
+        except Exception as exc:
+            sbom_error = f"SBOM generation failed: {exc}"
+        status = "completed" if sbom is not None else "partial"
+        return ScanResult("trivy",status,duration+sbom_duration,findings,
+                          sbom_error or stderr or None,
+                          {"sbom_cyclonedx": sbom} if sbom is not None else {})
     except Exception as e: return ScanResult("trivy","failed",0,[],str(e))
 
 def run_ruff(root):
@@ -169,19 +211,40 @@ def validate_dast_target(target):
     except ValueError:
         try: addresses={ipaddress.ip_address(x[4][0]) for x in socket.getaddrinfo(host,parsed.port or (443 if parsed.scheme=="https" else 80))}
         except OSError as e: raise ValueError("Target DNS resolution failed.") from e
-    if any(a.is_loopback or a.is_link_local or a.is_unspecified or a.is_multicast for a in addresses):
-        raise ValueError("Loopback, link-local, unspecified and multicast DAST targets are always blocked.")
+    if not addresses:
+        raise ValueError("DAST target did not resolve to an address.")
+    if any(
+        a.is_loopback or a.is_link_local or a.is_unspecified or a.is_multicast or a.is_reserved
+        for a in addresses
+    ):
+        raise ValueError("Loopback, link-local, unspecified, multicast and reserved DAST addresses are blocked.")
     if any(not a.is_global for a in addresses) and not integration_settings.dast_private_targets_enabled():
         raise ValueError("Private-network targets are blocked. Enable the explicit private-network DAST option only for an authorized internal asset.")
+    if any(a.version == 6 and a.ipv4_mapped and not a.ipv4_mapped.is_global for a in addresses):
+        raise ValueError("IPv4-mapped private DAST addresses are blocked.")
     return target
 
+def _dast_scope_regex(target: str) -> str:
+    parsed = urlparse(target)
+    host_pattern = re.escape(parsed.hostname or "")
+    default_port = 443 if parsed.scheme == "https" else 80
+    if parsed.port and parsed.port != default_port:
+        port_pattern = f":{parsed.port}"
+    else:
+        port_pattern = f"(?::{default_port})?"
+    return f"^{re.escape(parsed.scheme)}://{host_pattern}{port_pattern}(?:/.*)?$"
+
+
 def run_zap_baseline(target, active=False):
-    started=time.monotonic()
+    started = time.monotonic()
+    base = os.getenv("ZAP_API_URL", "http://zap:8080").rstrip("/")
+    key = os.getenv("ZAP_API_KEY", "")
+    context_name = None
     try:
-        target=validate_dast_target(target)
-        base=os.getenv("ZAP_API_URL","http://zap:8080")
-        key=os.getenv("ZAP_API_KEY","")
-        params={"apikey":key,"url":target,"maxChildren":"10"}
+        target = validate_dast_target(target)
+        scope_regex = _dast_scope_regex(target)
+        context_name = "sentinel-" + __import__("uuid").uuid4().hex[:12]
+
         with httpx.Client(timeout=20) as client:
             ready_deadline = time.monotonic() + 90
             while time.monotonic() < ready_deadline:
@@ -193,48 +256,122 @@ def run_zap_baseline(target, active=False):
                     time.sleep(3)
             else:
                 raise RuntimeError("OWASP ZAP daemon did not become ready within 90 seconds.")
-            response=client.get(base+"/JSON/spider/action/scan/",params=params); response.raise_for_status()
-            scan_id=response.json().get("scan")
-            if scan_id is None: raise RuntimeError("ZAP did not start the spider scan.")
-            deadline=time.monotonic()+300
-            while time.monotonic()<deadline:
-                state=client.get(base+"/JSON/spider/view/status/",params={"apikey":key,"scanId":scan_id})
+
+            created = client.get(
+                base + "/JSON/context/action/newContext/",
+                params={"apikey": key, "contextName": context_name},
+            )
+            created.raise_for_status()
+            if not created.json().get("contextId"):
+                raise RuntimeError("ZAP did not create a scan context.")
+            included = client.get(
+                base + "/JSON/context/action/includeInContext/",
+                params={"apikey": key, "contextName": context_name, "regex": scope_regex},
+            )
+            included.raise_for_status()
+
+            spider = client.get(
+                base + "/JSON/spider/action/scan/",
+                params={
+                    "apikey": key, "url": target, "maxChildren": "10",
+                    "contextName": context_name, "subtreeOnly": "true",
+                },
+            )
+            spider.raise_for_status()
+            scan_id = spider.json().get("scan")
+            if scan_id is None:
+                raise RuntimeError("ZAP did not start the in-scope spider scan.")
+
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline:
+                state = client.get(
+                    base + "/JSON/spider/view/status/",
+                    params={"apikey": key, "scanId": scan_id},
+                )
                 state.raise_for_status()
-                if int(state.json().get("status",0))>=100: break
+                if int(state.json().get("status", 0)) >= 100:
+                    break
                 time.sleep(2)
-            else: raise RuntimeError("ZAP spider scan timed out.")
-            passive_deadline=time.monotonic()+180
-            while time.monotonic()<passive_deadline:
-                state=client.get(base+"/JSON/pscan/view/recordsToScan/",params={"apikey":key}); state.raise_for_status()
-                if int(state.json().get("recordsToScan",0))==0: break
+            else:
+                raise RuntimeError("ZAP spider scan timed out.")
+
+            passive_deadline = time.monotonic() + 180
+            while time.monotonic() < passive_deadline:
+                state = client.get(
+                    base + "/JSON/pscan/view/recordsToScan/", params={"apikey": key}
+                )
+                state.raise_for_status()
+                if int(state.json().get("recordsToScan", 0)) == 0:
+                    break
                 time.sleep(2)
+
             if active:
                 if os.getenv("DAST_ACTIVE_ENABLED", "false").lower() != "true":
-                    raise RuntimeError("Active DAST is disabled. Set DAST_ACTIVE_ENABLED=true only after approving the target and test window.")
-                active_response=client.get(base+"/JSON/ascan/action/scan/",params={
-                    "apikey":key,"url":target,"recurse":"true","inScopeOnly":"true"
-                })
+                    raise RuntimeError(
+                        "Active DAST is disabled. Set DAST_ACTIVE_ENABLED=true only after approving the target and test window."
+                    )
+                active_response = client.get(
+                    base + "/JSON/ascan/action/scan/",
+                    params={
+                        "apikey": key, "url": target, "recurse": "true",
+                        "inScopeOnly": "true", "contextId": created.json()["contextId"],
+                    },
+                )
                 active_response.raise_for_status()
-                active_id=active_response.json().get("scan")
-                if active_id is None: raise RuntimeError("ZAP did not start the active scan.")
-                active_deadline=time.monotonic()+900
-                while time.monotonic()<active_deadline:
-                    state=client.get(base+"/JSON/ascan/view/status/",params={"apikey":key,"scanId":active_id})
+                active_id = active_response.json().get("scan")
+                if active_id is None:
+                    raise RuntimeError("ZAP did not start the active scan.")
+                active_deadline = time.monotonic() + 900
+                while time.monotonic() < active_deadline:
+                    state = client.get(
+                        base + "/JSON/ascan/view/status/",
+                        params={"apikey": key, "scanId": active_id},
+                    )
                     state.raise_for_status()
-                    if int(state.json().get("status",0))>=100: break
+                    if int(state.json().get("status", 0)) >= 100:
+                        break
                     time.sleep(3)
-                else: raise RuntimeError("ZAP active scan timed out.")
-            alerts=client.get(base+"/JSON/alert/view/alerts/",params={"apikey":key,"baseurl":target,"start":"0","count":"5000"})
+                else:
+                    raise RuntimeError("ZAP active scan timed out.")
+
+            alerts = client.get(
+                base + "/JSON/alert/view/alerts/",
+                params={"apikey": key, "baseurl": target, "start": "0", "count": "5000"},
+            )
             alerts.raise_for_status()
-        findings=[]
-        for item in alerts.json().get("alerts",[]):
-            risk=str(item.get("risk","Informational")).lower()
-            severity={"high":"HIGH","medium":"MEDIUM","low":"LOW","informational":"INFO"}.get(risk,"INFO")
-            findings.append(_finding("owasp-zap","DAST",item.get("alert","Web security alert"),
-                item.get("description",""),severity=severity,url=item.get("url"),rule_id=item.get("pluginId"),
-                references=[item.get("reference","")],raw={"solution":item.get("solution"),"confidence":item.get("confidence")}))
-        return ScanResult("owasp-zap-active" if active else "owasp-zap","completed",time.monotonic()-started,findings)
-    except Exception as e: return ScanResult("owasp-zap-active" if active else "owasp-zap","failed",time.monotonic()-started,[],str(e))
+            client.get(
+                base + "/JSON/context/action/removeContext/",
+                params={"apikey": key, "contextName": context_name},
+            ).raise_for_status()
+
+        findings = []
+        for item in alerts.json().get("alerts", []):
+            risk = str(item.get("risk", "Informational")).lower()
+            severity = {"high": "HIGH", "medium": "MEDIUM", "low": "LOW", "informational": "INFO"}.get(risk, "INFO")
+            findings.append(_finding(
+                "owasp-zap", "DAST", item.get("alert", "Web security alert"),
+                item.get("description", ""), severity=severity, url=item.get("url"),
+                rule_id=item.get("pluginId"), references=[item.get("reference", "")],
+                raw={"solution": item.get("solution"), "confidence": item.get("confidence")},
+            ))
+        return ScanResult(
+            "owasp-zap-active" if active else "owasp-zap",
+            "completed", time.monotonic() - started, findings,
+        )
+    except Exception as exc:
+        if context_name:
+            try:
+                httpx.get(
+                    base + "/JSON/context/action/removeContext/",
+                    params={"apikey": key, "contextName": context_name},
+                    timeout=5,
+                )
+            except httpx.HTTPError:
+                pass
+        return ScanResult(
+            "owasp-zap-active" if active else "owasp-zap",
+            "failed", time.monotonic() - started, [], str(exc),
+        )
 
 def run_repository_scans(root, selected):
     runners={"semgrep":run_semgrep,"gitleaks":run_gitleaks,"trivy":run_trivy,"ruff":run_ruff,"radon":run_radon}

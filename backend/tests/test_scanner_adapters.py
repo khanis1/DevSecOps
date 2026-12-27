@@ -10,13 +10,16 @@ def test_semgrep_json_normalization(tmp_path, monkeypatch):
     assert result.findings[0].category == 'SAST'
     assert result.findings[0].line == 22
 
-def test_trivy_json_normalization(tmp_path, monkeypatch):
+def test_trivy_json_normalization_and_sbom(tmp_path, monkeypatch):
     payload = {'Results':[{'Target':'requirements.txt','Vulnerabilities':[{'VulnerabilityID':'CVE-2025-1234','PkgName':'demo','InstalledVersion':'1.0','FixedVersion':'1.2','Severity':'HIGH','Title':'Demo vulnerability'}]}]}
-    monkeypatch.setattr(scanners, '_run_json', lambda *a, **k: (payload, '', 2.0))
+    sbom = {"bomFormat": "CycloneDX", "specVersion": "1.5", "components": []}
+    responses = iter([(payload, '', 2.0), (sbom, '', 0.4)])
+    monkeypatch.setattr(scanners, '_run_json', lambda *a, **k: next(responses))
     result = scanners.run_trivy(tmp_path)
     assert result.status == 'completed'
     assert result.findings[0].cve == 'CVE-2025-1234'
     assert result.findings[0].fixed_version == '1.2'
+    assert result.artifacts["sbom_cyclonedx"]["bomFormat"] == "CycloneDX"
 
 def test_gitleaks_normalization_does_not_store_secret(tmp_path, monkeypatch):
     payload = [{'RuleID':'generic-api-key','Description':'Generic API Key','File':'config.env','StartLine':4,'Secret':'very-secret-token','Match':'TOKEN=very-secret-token'}]
@@ -24,3 +27,33 @@ def test_gitleaks_normalization_does_not_store_secret(tmp_path, monkeypatch):
     result = scanners.run_gitleaks(tmp_path)
     assert result.status == 'completed'
     assert 'very-secret-token' not in str(result.findings[0].to_dict())
+
+
+def test_scanner_invalid_json_is_not_treated_as_clean(tmp_path, monkeypatch):
+    import subprocess
+    import pytest
+
+    monkeypatch.setattr(scanners.shutil, "which", lambda _name: "/usr/bin/fake-scanner")
+    monkeypatch.setattr(
+        scanners.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, "not-json", ""),
+    )
+    with pytest.raises(RuntimeError, match="valid JSON"):
+        scanners._run_json("FakeScanner", ["fake-scanner", "--json"], tmp_path)
+
+
+def test_scanner_unexpected_exit_code_is_failure_even_with_report(tmp_path, monkeypatch):
+    import subprocess
+    import pytest
+
+    monkeypatch.setattr(scanners.shutil, "which", lambda _name: "/usr/bin/fake-scanner")
+    def fake_run(command, **kwargs):
+        report = next(arg for arg in command if arg.endswith("report.json"))
+        Path(report).write_text('{"findings":[]}', encoding="utf-8")
+        return subprocess.CompletedProcess(command, 2, "", "scanner crashed")
+    monkeypatch.setattr(scanners.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="exited with code 2"):
+        scanners._run_json(
+            "FakeScanner", ["fake-scanner", "--output", "{report}"], tmp_path
+        )

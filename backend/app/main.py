@@ -11,16 +11,20 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from .scanners import run_repository_scans, run_zap_baseline
-from .storage import initialize, save_scan, list_scans, get_scan
+from datetime import date
+from .scanners import run_repository_scans, run_zap_baseline, validate_dast_target
+from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, recover_interrupted_jobs, list_findings, update_finding_state)
 from .reporting import build_security_report
 from .github_reviews import fetch_pull_request_reviews
 from .sarif import build_sarif
 from . import settings as integration_settings
+from .security import enforce_api_access
+from .jobs import submit_job
 import json
 
 app = FastAPI(title="Sentinel DevSecOps API", version="2.1.0",
               description="Unified SAST, SCA, secrets, DAST, quality and pull-request review orchestration.")
+app.middleware("http")(enforce_api_access)
 origins = [x.strip() for x in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if x.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
                    allow_methods=["GET", "POST", "PUT"], allow_headers=["*"])
@@ -36,12 +40,10 @@ def _validate_git_url(value: str) -> str:
     allowed = integration_settings.allowed_git_hosts()
     scp = re.fullmatch(r"git@([A-Za-z0-9.-]+):([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)", value)
     if scp:
-        if scp.group(1).lower() not in allowed:
-            raise HTTPException(status_code=400, detail="Git host is not allowlisted.")
-        return value
+        raise HTTPException(status_code=400, detail="SSH clone URLs are disabled; use HTTPS with a scoped access token.")
     parsed = urlparse(value)
     if parsed.scheme != "https" or not parsed.hostname or parsed.hostname.lower() not in allowed:
-        raise HTTPException(status_code=400, detail="Use an HTTPS or SSH URL from an allowlisted Git host.")
+        raise HTTPException(status_code=400, detail="Use an HTTPS URL from an allowlisted Git host.")
     if parsed.username or parsed.password or parsed.port not in (None, 443) or parsed.query or parsed.fragment:
         raise HTTPException(status_code=400, detail="Embedded credentials, custom ports, query strings and fragments are not allowed.")
     if not re.fullmatch(r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+(?:\.git)?/?", parsed.path):
@@ -56,7 +58,7 @@ def _clone_repository(repository_url: str, branch_name: str | None, destination:
     if branch_name:
         command += ["--branch", branch_name]
     command += [safe_url, str(destination)]
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "https:ssh"}
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "https"}
     parsed_url = urlparse(safe_url.replace("git@", "https://", 1).replace(":", "/", 1) if safe_url.startswith("git@") else safe_url)
     host = parsed_url.hostname or (re.match(r"git@([^:]+):", safe_url).group(1) if safe_url.startswith("git@") else "")
     gitlab_url, gitlab_token = integration_settings.gitlab_credentials_for_host(host)
@@ -81,9 +83,18 @@ class DastScanRequest(BaseModel):
     mode: str = Field(default="baseline", pattern="^(baseline|active)$")
     confirm_authorized: bool = False
 
+
+class FindingStateRequest(BaseModel):
+    project: str = Field(..., min_length=1, max_length=2048)
+    status: str = Field(..., pattern="^(Open|In Progress|Resolved|False Positive|Risk Accepted)$")
+    assignee: str | None = Field(default=None, max_length=200)
+    note: str | None = Field(default=None, max_length=4000)
+    risk_acceptance_until: date | None = None
+
 @app.on_event("startup")
 def startup():
     initialize()
+    recover_interrupted_jobs()
 
 @app.get("/health")
 def health():
@@ -133,6 +144,34 @@ def scanners():
 def scans():
     return {"items": list_scans()}
 
+
+@app.get("/api/v1/findings")
+def findings(limit: int = 1000):
+    return {"items": list_findings(limit)}
+
+
+@app.patch("/api/v1/findings/{finding_id}")
+def triage_finding(finding_id: str, request: FindingStateRequest):
+    existing = next(
+        (item for item in list_findings(5000)
+         if item.get("id") == finding_id and item.get("project") == request.project),
+        None,
+    )
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Finding was not found for this project.")
+    expiry = request.risk_acceptance_until
+    if request.status == "Risk Accepted":
+        if expiry is None or expiry < date.today():
+            raise HTTPException(status_code=400, detail="Risk acceptance requires a current or future expiry date.")
+        if not (request.assignee or "").strip() or not (request.note or "").strip():
+            raise HTTPException(status_code=400, detail="Risk acceptance requires a named risk owner and documented justification.")
+    elif expiry is not None:
+        raise HTTPException(status_code=400, detail="An expiry date is only valid for Risk Accepted findings.")
+    return update_finding_state(
+        request.project, finding_id, request.status, request.assignee,
+        request.note, expiry.isoformat() if expiry else None,
+    )
+
 @app.get("/api/v1/scans/{scan_id}")
 def scan_detail(scan_id: int):
     item = get_scan(scan_id)
@@ -140,45 +179,96 @@ def scan_detail(scan_id: int):
         raise HTTPException(status_code=404, detail="Scan not found.")
     return item
 
-@app.post("/api/v1/scans/repository")
+def _execute_repository_job(job_id: int, payload: dict):
+    update_job(job_id, "running")
+    try:
+        request = RepoScanRequest.model_validate(payload)
+        if request.repository_url:
+            with tempfile.TemporaryDirectory(prefix="sentinel-repo-") as temp:
+                destination = Path(temp) / "source"
+                _clone_repository(request.repository_url, request.branch, destination)
+                results = run_repository_scans(destination, request.scanners)
+        else:
+            allowed_root = Path(os.getenv("SCAN_WORKSPACE", "/workspace")).resolve()
+            source = Path(request.repository_path).resolve()
+            if not source.is_dir() or not source.is_relative_to(allowed_root):
+                raise ValueError("Repository path must be an existing directory under SCAN_WORKSPACE.")
+            results = run_repository_scans(source, request.scanners)
+        serialized = [result.to_dict() for result in results]
+        project_name = request.repository_url or str(Path(request.repository_path).resolve())
+        scan_status = "completed" if all(result.status == "completed" for result in results) else "partial"
+        scan_id = save_scan(project_name, "", scan_status, serialized)
+        update_job(job_id, "completed", scan_id=scan_id)
+    except Exception as exc:
+        update_job(job_id, "failed", error=str(exc)[:1000])
+
+
+@app.post("/api/v1/scans/repository", status_code=202)
 def scan_repository(request: RepoScanRequest):
     if bool(request.repository_url) == bool(request.repository_path):
         raise HTTPException(status_code=400, detail="Provide exactly one of repository_url or repository_path.")
+    if not request.scanners or len(request.scanners) > 8:
+        raise HTTPException(status_code=400, detail="Select between one and eight scanners.")
+    allowed_scanners = {"semgrep", "gitleaks", "trivy", "ruff", "radon"}
+    if any(name not in allowed_scanners for name in request.scanners):
+        raise HTTPException(status_code=400, detail="One or more requested scanners are unsupported.")
     if request.repository_url:
-        with tempfile.TemporaryDirectory(prefix="sentinel-repo-") as temp:
-            destination = Path(temp) / "source"
-            _clone_repository(request.repository_url, request.branch, destination)
-            results = run_repository_scans(destination, request.scanners)
-            project_name = request.repository_url
+        _validate_git_url(request.repository_url)
+        project = request.repository_url
     else:
         allowed_root = Path(os.getenv("SCAN_WORKSPACE", "/workspace")).resolve()
         source = Path(request.repository_path).resolve()
         if not source.is_dir() or not source.is_relative_to(allowed_root):
             raise HTTPException(status_code=400, detail="Repository path must be an existing directory under SCAN_WORKSPACE.")
-        results = run_repository_scans(source, request.scanners)
-        project_name = str(source)
-    serialized = [r.to_dict() for r in results]
-    findings = [finding for result in serialized for finding in result["findings"]]
-    status = "completed" if all(r.status == "completed" for r in results) else "partial"
-    scan_id = save_scan(project_name, "", status, serialized)
-    return {"scan_id": scan_id, "status": status,
-            "summary": {"total": len(findings), **{
-                level.lower(): sum(f["severity"] == level for f in findings)
-                for level in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")}},
-            "scanners": serialized, "findings": findings}
+        project = str(source)
+    job_id = create_job("repository", project, request.model_dump())
+    if not submit_job(_execute_repository_job, job_id, request.model_dump()):
+        update_job(job_id, "rejected", error="Scan capacity is full. Retry after a running scan completes.")
+        raise HTTPException(status_code=429, detail="Scan capacity is full. Retry shortly.")
+    return {"job_id": job_id, "status": "queued"}
 
-@app.post("/api/v1/scans/dast")
+def _execute_dast_job(job_id: int, payload: dict):
+    update_job(job_id, "running")
+    try:
+        request = DastScanRequest.model_validate(payload)
+        result = run_zap_baseline(request.target_url, active=request.mode == "active")
+        if result.status == "failed":
+            raise RuntimeError(result.error or "DAST scanner failed.")
+        scan_id = save_scan(request.target_url, "", result.status, [result.to_dict()])
+        update_job(job_id, "completed", scan_id=scan_id)
+    except Exception as exc:
+        update_job(job_id, "failed", error=str(exc)[:1000])
+
+
+@app.post("/api/v1/scans/dast", status_code=202)
 def scan_dast(request: DastScanRequest):
     if request.mode == "active" and not request.confirm_authorized:
         raise HTTPException(status_code=400, detail="Explicit authorization confirmation is required for active DAST.")
     if request.mode == "active" and os.getenv("DAST_ACTIVE_ENABLED", "false").lower() != "true":
         raise HTTPException(status_code=403, detail="Active DAST is disabled by the platform operator.")
-    result = run_zap_baseline(request.target_url, active=request.mode == "active")
-    if result.status == "failed":
-        raise HTTPException(status_code=400, detail=result.error)
-    serialized = [result.to_dict()]
-    scan_id = save_scan(request.target_url, "", result.status, serialized)
-    return {"scan_id": scan_id, **result.to_dict()}
+    try:
+        validate_dast_target(request.target_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    job_id = create_job("dast", request.target_url, request.model_dump())
+    if not submit_job(_execute_dast_job, job_id, request.model_dump()):
+        update_job(job_id, "rejected", error="Scan capacity is full. Retry after a running scan completes.")
+        raise HTTPException(status_code=429, detail="Scan capacity is full. Retry shortly.")
+    return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/api/v1/jobs")
+def scan_jobs():
+    return {"items": list_jobs()}
+
+
+@app.get("/api/v1/jobs/{job_id}")
+def scan_job_detail(job_id: int):
+    item = get_job(job_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Scan job not found.")
+    scan = get_scan(item["scan_id"]) if item.get("scan_id") else None
+    return {"job": item, "scan": scan}
 
 @app.get("/api/v1/reviews/github/{owner}/{repo}/{number}")
 def github_reviews(owner: str, repo: str, number: int):
@@ -195,6 +285,22 @@ def report_sarif(scan_id: int):
     payload = build_sarif(item["project"], scan_id, item["results"])
     return Response(content=json.dumps(payload), media_type="application/sarif+json",
                     headers={"Content-Disposition": f'attachment; filename="security-assessment-{scan_id}.sarif"'})
+
+@app.get("/api/v1/reports/{scan_id}.sbom.json")
+def report_sbom(scan_id: int):
+    item = get_scan(scan_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Scan not found.")
+    for result in item["results"]:
+        sbom = (result.get("artifacts") or {}).get("sbom_cyclonedx")
+        if sbom:
+            return Response(
+                content=json.dumps(sbom),
+                media_type="application/vnd.cyclonedx+json",
+                headers={"Content-Disposition": f'attachment; filename="security-assessment-{scan_id}.sbom.json"'},
+            )
+    raise HTTPException(status_code=404, detail="No CycloneDX SBOM was generated for this scan.")
+
 
 @app.get("/api/v1/reports/{scan_id}.pdf")
 def report_pdf(scan_id: int):
