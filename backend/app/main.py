@@ -163,6 +163,8 @@ def triage_finding(finding_id: str, request: FindingStateRequest):
     if request.status == "Risk Accepted":
         if expiry is None or expiry < date.today():
             raise HTTPException(status_code=400, detail="Risk acceptance requires a current or future expiry date.")
+        if not (request.assignee or "").strip() or not (request.note or "").strip():
+            raise HTTPException(status_code=400, detail="Risk acceptance requires a named risk owner and documented justification.")
     elif expiry is not None:
         raise HTTPException(status_code=400, detail="An expiry date is only valid for Risk Accepted findings.")
     return update_finding_state(
