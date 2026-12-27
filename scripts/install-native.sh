@@ -30,7 +30,7 @@ install_scanner() {
     echo "WARNING: $name is not installed. Install it separately to enable that scanner." >&2
   fi
 }
-for scanner in semgrep gitleaks trivy zap; do install_scanner "$scanner"; done
+for scanner in semgrep gitleaks trivy zap.sh; do install_scanner "$scanner"; done
 
 if [[ ! -f "$ROOT_DIR/.env" ]]; then
   cp "$ROOT_DIR/.env.example" "$ROOT_DIR/.env"
