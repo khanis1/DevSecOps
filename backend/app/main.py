@@ -5,6 +5,7 @@ import re
 import base64
 import subprocess
 import tempfile
+import httpx
 from urllib.parse import urlparse
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
