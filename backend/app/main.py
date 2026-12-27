@@ -117,6 +117,25 @@ class IntegrationSettingsRequest(BaseModel):
     dast_allowed_hosts: list[str] | None = None
     dast_allow_private_targets: bool | None = None
 
+class GitLabCredentialCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    url: str = Field(min_length=8, max_length=1000)
+    token: str = Field(min_length=1, max_length=4096)
+    token_type: str = "personal"
+    resource_id: str = ""
+    remote_token_id: str = ""
+    enabled: bool = True
+
+
+class GitLabCredentialUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    url: str | None = Field(default=None, min_length=8, max_length=1000)
+    token: str | None = Field(default=None, max_length=4096)
+    token_type: str | None = None
+    resource_id: str | None = None
+    remote_token_id: str | None = None
+    enabled: bool | None = None
+
 @app.put("/api/v1/settings")
 def write_settings(request: IntegrationSettingsRequest):
     try:
@@ -132,8 +151,67 @@ def verify_gitlab():
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+
+@app.get("/api/v1/gitlab/credentials")
+def list_gitlab_credentials():
+    try:
+        return integration_settings.list_gitlab_credentials()
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/gitlab/credentials")
+def create_gitlab_credential(request: GitLabCredentialCreateRequest):
+    try:
+        return integration_settings.add_gitlab_credential(request.model_dump())
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/v1/gitlab/credentials/{credential_id}")
+def edit_gitlab_credential(credential_id: str, request: GitLabCredentialUpdateRequest):
+    try:
+        return {"credential": integration_settings.update_gitlab_credential(
+            credential_id, request.model_dump(exclude_unset=True)
+        )}
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/gitlab/credentials/{credential_id}/select")
+def select_gitlab_credential(credential_id: str):
+    try:
+        return integration_settings.select_gitlab_credential(credential_id)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/gitlab/credentials/{credential_id}/test")
+def test_gitlab_credential(credential_id: str):
+    try:
+        return integration_settings.test_gitlab_credential(credential_id)
+    except (RuntimeError, ValueError, httpx.HTTPError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.delete("/api/v1/gitlab/credentials/{credential_id}")
+def delete_gitlab_credential(credential_id: str):
+    try:
+        return integration_settings.delete_gitlab_credential(credential_id)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/gitlab/credentials/{credential_id}/revoke")
+def revoke_gitlab_credential(credential_id: str):
+    try:
+        return integration_settings.revoke_gitlab_credential(credential_id)
+    except (RuntimeError, ValueError, httpx.HTTPError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.get("/api/v1/gitlab/projects")
-def gitlab_projects(page: int = 1, per_page: int = 50, search: str | None = None):
+def gitlab_projects(page: int = 1, per_page: int = 50, search: str | None = None, credential_id: str | None = None):
     if page < 1 or per_page < 1 or per_page > 100:
         raise HTTPException(status_code=400, detail="Invalid pagination values.")
     params = {"membership": "true", "simple": "true", "per_page": per_page, "page": page,
@@ -141,7 +219,7 @@ def gitlab_projects(page: int = 1, per_page: int = 50, search: str | None = None
     if search:
         params["search"] = search[:100]
     try:
-        response = integration_settings.gitlab_api_request("GET", "/api/v4/projects", params)
+        response = integration_settings.gitlab_api_request("GET", "/api/v4/projects", params, credential_id)
         projects = [{
             "id": item.get("id"), "name": item.get("name"),
             "path_with_namespace": item.get("path_with_namespace"),
@@ -158,7 +236,7 @@ def gitlab_projects(page: int = 1, per_page: int = 50, search: str | None = None
 
 
 @app.get("/api/v1/gitlab/projects/{project_id}/access-tokens")
-def gitlab_project_tokens(project_id: int):
+def gitlab_project_tokens(project_id: int, credential_id: str | None = None):
     if project_id < 1:
         raise HTTPException(status_code=400, detail="Invalid GitLab project ID.")
     try:
@@ -168,7 +246,7 @@ def gitlab_project_tokens(project_id: int):
         while page <= 10:
             response = integration_settings.gitlab_api_request(
                 "GET", f"/api/v4/projects/{project_id}/access_tokens",
-                {"per_page": 100, "page": page},
+                {"per_page": 100, "page": page}, credential_id,
             )
             tokens.extend([{
                 "id": item.get("id"), "name": item.get("name"),
@@ -187,12 +265,12 @@ def gitlab_project_tokens(project_id: int):
 
 
 @app.delete("/api/v1/gitlab/projects/{project_id}/access-tokens/{token_id}")
-def revoke_gitlab_project_token(project_id: int, token_id: int):
+def revoke_gitlab_project_token(project_id: int, token_id: int, credential_id: str | None = None):
     if project_id < 1 or token_id < 1:
         raise HTTPException(status_code=400, detail="Invalid GitLab project or token ID.")
     try:
         integration_settings.gitlab_api_request(
-            "DELETE", f"/api/v4/projects/{project_id}/access_tokens/{token_id}"
+            "DELETE", f"/api/v4/projects/{project_id}/access_tokens/{token_id}", credential_id=credential_id
         )
         return {"revoked": True, "project_id": project_id, "token_id": token_id}
     except (RuntimeError, ValueError, httpx.HTTPError) as exc:
