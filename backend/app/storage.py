@@ -43,7 +43,10 @@ def initialize():
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
           scan_id INTEGER,
-          error TEXT
+          error TEXT,
+          stage TEXT NOT NULL DEFAULT 'Queued',
+          progress INTEGER NOT NULL DEFAULT 0,
+          logs_json TEXT NOT NULL DEFAULT '[]'
         );
         CREATE INDEX IF NOT EXISTS idx_scan_jobs_created ON scan_jobs(created_at DESC);
         CREATE TABLE IF NOT EXISTS finding_states(
@@ -58,6 +61,12 @@ def initialize():
           PRIMARY KEY(project, revision, finding_id)
         );
         """)
+        job_columns = {row["name"] for row in db.execute("PRAGMA table_info(scan_jobs)")}
+        for name, declaration in (("stage", "TEXT NOT NULL DEFAULT 'Queued'"),
+                                  ("progress", "INTEGER NOT NULL DEFAULT 0"),
+                                  ("logs_json", "TEXT NOT NULL DEFAULT '[]'")):
+            if name not in job_columns:
+                db.execute(f"ALTER TABLE scan_jobs ADD COLUMN {name} {declaration}")
         # Migrate the previous project-wide triage key without discarding decisions.
         columns = db.execute("PRAGMA table_info(finding_states)").fetchall()
         primary_key = [row["name"] for row in sorted(columns, key=lambda item: item["pk"]) if row["pk"]]
@@ -126,12 +135,19 @@ def create_job(kind: str, project: str, request: dict) -> int:
         return int(cursor.lastrowid)
 
 
-def update_job(job_id: int, status: str, scan_id: int | None = None, error: str | None = None) -> None:
+def update_job(job_id: int, status: str, scan_id: int | None = None, error: str | None = None,
+               stage: str | None = None, progress: int | None = None, log: str | None = None) -> None:
     now = datetime.now(timezone.utc).isoformat()
     with session() as db:
+        row = db.execute("SELECT logs_json FROM scan_jobs WHERE id=?", (job_id,)).fetchone()
+        logs = json.loads(row["logs_json"] or "[]") if row else []
+        if log:
+            logs.append({"at": now, "message": str(log)[:300]})
+            logs = logs[-200:]
         db.execute(
-            "UPDATE scan_jobs SET status=?,updated_at=?,scan_id=COALESCE(?,scan_id),error=? WHERE id=?",
-            (status, now, scan_id, error, job_id),
+            """UPDATE scan_jobs SET status=?,updated_at=?,scan_id=COALESCE(?,scan_id),error=?,
+               stage=COALESCE(?,stage),progress=COALESCE(?,progress),logs_json=? WHERE id=?""",
+            (status, now, scan_id, error, stage, progress, json.dumps(logs), job_id),
         )
 
 
@@ -143,6 +159,7 @@ def get_job(job_id: int) -> dict | None:
         return None
     item = dict(row)
     item["request"] = json.loads(item.pop("request_json"))
+    item["logs"] = json.loads(item.pop("logs_json") or "[]")
     return item
 
 
@@ -151,10 +168,15 @@ def list_jobs(limit: int = 50) -> list[dict]:
     limit = max(1, min(int(limit), 200))
     with session() as db:
         rows = db.execute(
-            "SELECT id,kind,project,status,created_at,updated_at,scan_id,error FROM scan_jobs ORDER BY id DESC LIMIT ?",
+            "SELECT id,kind,project,status,created_at,updated_at,scan_id,error,stage,progress,logs_json FROM scan_jobs ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
-    return [dict(row) for row in rows]
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["logs"] = json.loads(item.pop("logs_json") or "[]")
+        items.append(item)
+    return items
 
 
 def recover_interrupted_jobs() -> None:
