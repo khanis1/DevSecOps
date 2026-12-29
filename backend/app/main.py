@@ -412,16 +412,19 @@ def scan_repository(request: RepoScanRequest):
     return {"job_id": job_id, "status": "queued"}
 
 def _execute_dast_job(job_id: int, payload: dict):
-    update_job(job_id, "running")
+    update_job(job_id, "running", stage="OWASP ZAP baseline scan", progress=0,
+               log="OWASP ZAP scan started.")
     try:
         request = DastScanRequest.model_validate(payload)
         result = run_zap_baseline(request.target_url, active=request.mode == "active")
         if result.status == "failed":
             raise RuntimeError(result.error or "DAST scanner failed.")
         scan_id = save_scan(request.target_url, "", result.status, [result.to_dict()])
-        update_job(job_id, "completed", scan_id=scan_id)
+        update_job(job_id, "completed", scan_id=scan_id, stage="Completed", progress=100,
+                   log=f"OWASP ZAP scan completed · {len(result.findings)} findings.")
     except Exception as exc:
-        update_job(job_id, "failed", error=str(exc)[:1000])
+        update_job(job_id, "failed", error=str(exc)[:1000], stage="Failed",
+                   log="OWASP ZAP scan failed.")
 
 
 @app.post("/api/v1/scans/dast", status_code=202)
