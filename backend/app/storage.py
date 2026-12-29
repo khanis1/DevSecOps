@@ -48,15 +48,38 @@ def initialize():
         CREATE INDEX IF NOT EXISTS idx_scan_jobs_created ON scan_jobs(created_at DESC);
         CREATE TABLE IF NOT EXISTS finding_states(
           project TEXT NOT NULL,
+          revision TEXT NOT NULL DEFAULT '',
           finding_id TEXT NOT NULL,
           status TEXT NOT NULL DEFAULT 'Open',
           assignee TEXT,
           note TEXT,
           risk_acceptance_until TEXT,
           updated_at TEXT NOT NULL,
-          PRIMARY KEY(project, finding_id)
+          PRIMARY KEY(project, revision, finding_id)
         );
         """)
+        # Migrate the previous project-wide triage key without discarding decisions.
+        columns = db.execute("PRAGMA table_info(finding_states)").fetchall()
+        primary_key = [row["name"] for row in sorted(columns, key=lambda item: item["pk"]) if row["pk"]]
+        if primary_key != ["project", "revision", "finding_id"]:
+            db.execute("ALTER TABLE finding_states RENAME TO finding_states_legacy")
+            db.execute("""CREATE TABLE finding_states(
+                project TEXT NOT NULL, revision TEXT NOT NULL DEFAULT '',
+                finding_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Open',
+                assignee TEXT, note TEXT, risk_acceptance_until TEXT,
+                updated_at TEXT NOT NULL, PRIMARY KEY(project, revision, finding_id))""")
+            legacy_columns = {row["name"] for row in db.execute("PRAGMA table_info(finding_states_legacy)")}
+            if "revision" in legacy_columns:
+                db.execute("""INSERT OR IGNORE INTO finding_states
+                    (project,revision,finding_id,status,assignee,note,risk_acceptance_until,updated_at)
+                    SELECT project,COALESCE(revision,''),finding_id,status,assignee,note,risk_acceptance_until,updated_at
+                    FROM finding_states_legacy""")
+            else:
+                db.execute("""INSERT OR IGNORE INTO finding_states
+                    (project,revision,finding_id,status,assignee,note,risk_acceptance_until,updated_at)
+                    SELECT project,'',finding_id,status,assignee,note,risk_acceptance_until,updated_at
+                    FROM finding_states_legacy""")
+            db.execute("DROP TABLE finding_states_legacy")
 
 def save_scan(project: str, revision: str, status: str, results: list[dict]) -> int:
     initialize()
@@ -145,8 +168,7 @@ def recover_interrupted_jobs() -> None:
 
 
 def list_findings(limit: int = 1000) -> list[dict]:
-    """Latest record per finding. A finding missing from the newest completed run of its
-    scanner (same project and branch) is reported as Resolved."""
+    """Latest record per finding, with lifecycle state isolated by project and revision."""
     initialize()
     limit = max(1, min(int(limit), 5000))
     with session() as db:
@@ -154,23 +176,24 @@ def list_findings(limit: int = 1000) -> list[dict]:
             "SELECT project,revision,created_at,results_json FROM scans ORDER BY id DESC LIMIT 200"
         ).fetchall()
         states = {
-            (row["project"], row["finding_id"]): dict(row)
+            (row["project"], row["revision"] or "", row["finding_id"]): dict(row)
             for row in db.execute("SELECT * FROM finding_states").fetchall()
         }
     items, superseded, current = {}, set(), set()
     for row in rows:
-        project = row["project"]
+        project, revision = row["project"], row["revision"] or ""
         for scanner in json.loads(row["results_json"]):
-            run = (project, row["revision"] or "", scanner.get("scanner"))
+            run = (project, revision, scanner.get("scanner"))
             for finding in scanner.get("findings", []):
                 finding_id = finding.get("id")
                 if not finding_id:
                     continue
-                key = (project, finding_id)
+                key = (project, revision, finding_id)
                 if run not in superseded:
                     current.add(key)
                 if key not in items:
-                    items[key] = {**finding, "project": project, "last_seen_at": row["created_at"]}
+                    items[key] = {**finding, "project": project, "revision": revision,
+                                  "last_seen_at": row["created_at"]}
             if scanner.get("status") == "completed":
                 superseded.add(run)
     for key, item in items.items():
@@ -179,10 +202,9 @@ def list_findings(limit: int = 1000) -> list[dict]:
         if key not in current and status in ("Open", "In Progress"):
             status = "Resolved"
         elif key in current and status == "Resolved" and item["last_seen_at"] > state.get("updated_at", ""):
-            status = "Open"  # seen again after it was closed
+            status = "Open"
         item.update({
-            "status": status,
-            "assignee": state.get("assignee"),
+            "status": status, "assignee": state.get("assignee"),
             "triage_note": state.get("note"),
             "risk_acceptance_until": state.get("risk_acceptance_until"),
             "updated_at": state.get("updated_at"),
@@ -197,21 +219,22 @@ def update_finding_state(
     assignee: str | None,
     note: str | None,
     risk_acceptance_until: str | None,
+    revision: str = "",
 ) -> dict:
     initialize()
     now = datetime.now(timezone.utc).isoformat()
     with session() as db:
         db.execute(
-            """INSERT INTO finding_states(project,finding_id,status,assignee,note,risk_acceptance_until,updated_at)
-               VALUES(?,?,?,?,?,?,?)
-               ON CONFLICT(project,finding_id) DO UPDATE SET
+            """INSERT INTO finding_states(project,revision,finding_id,status,assignee,note,risk_acceptance_until,updated_at)
+               VALUES(?,?,?,?,?,?,?,?)
+               ON CONFLICT(project,revision,finding_id) DO UPDATE SET
                  status=excluded.status,assignee=COALESCE(excluded.assignee,finding_states.assignee),
                  note=COALESCE(excluded.note,finding_states.note),
                  risk_acceptance_until=excluded.risk_acceptance_until,updated_at=excluded.updated_at""",
-            (project, finding_id, status, assignee, note, risk_acceptance_until, now),
+            (project, revision or "", finding_id, status, assignee, note, risk_acceptance_until, now),
         )
         row = db.execute(
-            "SELECT * FROM finding_states WHERE project=? AND finding_id=?",
-            (project, finding_id),
+            "SELECT * FROM finding_states WHERE project=? AND revision=? AND finding_id=?",
+            (project, revision or "", finding_id),
         ).fetchone()
     return dict(row)
