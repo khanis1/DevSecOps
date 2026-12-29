@@ -38,3 +38,18 @@ def test_repository_scan_is_queued_and_persisted(tmp_path, configured_settings, 
         assert result["job"]["status"] == "completed"
         assert result["scan"] is not None
         assert result["scan"]["status"] == "completed"
+
+
+def test_scan_job_persists_stage_and_execution_logs(tmp_path, configured_settings, monkeypatch):
+    monkeypatch.setattr(storage, "DB_PATH", configured_settings.DB_PATH)
+    job_id = storage.create_job("repository", "fixture/repo", {})
+    storage.update_job(job_id, "running", stage="semgrep: running", progress=0,
+                       log="semgrep: running")
+    storage.update_job(job_id, "running", stage="semgrep: completed", progress=100,
+                       log="semgrep: completed · 1 findings · 0.2s")
+    job = storage.get_job(job_id)
+    assert job["stage"] == "semgrep: completed"
+    assert job["progress"] == 100
+    assert [entry["message"] for entry in job["logs"]] == [
+        "semgrep: running", "semgrep: completed · 1 findings · 0.2s"
+    ]
