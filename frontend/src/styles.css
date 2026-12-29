@@ -377,3 +377,14 @@ td small { display: block; font-family: var(--font-mono); font-size: 11.5px; ove
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+.job-stage{margin:14px 0 10px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface-subtle)}
+.job-stage>div:first-child{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--text-muted)}
+.job-stage>div:first-child b{color:var(--text)}
+.job-stage .job-progress-track{margin-top:8px;height:5px}
+.job-stage .job-progress-track i{display:block;height:100%;border-radius:inherit;background:var(--accent);transition:width .25s ease}
+.job-log{margin-top:10px;color:var(--text-muted);font-size:12px}
+.job-log summary{cursor:pointer;font-weight:600}
+.job-log ol{margin:8px 0 0;padding-left:22px;max-height:180px;overflow:auto}
+.job-log li{padding:3px 0}
+.job-log time{display:inline-block;min-width:76px;color:var(--text-muted);font-variant-numeric:tabular-nums}
