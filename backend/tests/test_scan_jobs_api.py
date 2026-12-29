@@ -17,7 +17,7 @@ def test_repository_scan_is_queued_and_persisted(tmp_path, configured_settings, 
     monkeypatch.setattr(
         main,
         "run_repository_scans",
-        lambda root, selected: [ScanResult("semgrep", "completed", 0.01, [])],
+        lambda root, selected, progress_callback=None: [ScanResult("semgrep", "completed", 0.01, [])],
     )
 
     with TestClient(main.app) as client:
