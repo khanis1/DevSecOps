@@ -328,28 +328,41 @@ def scan_detail(scan_id: int):
     return item
 
 def _execute_repository_job(job_id: int, payload: dict):
-    update_job(job_id, "running")
+    update_job(job_id, "running", stage="Preparing repository", progress=0,
+               log="Repository scan job started.")
     try:
         request = RepoScanRequest.model_validate(payload)
         if request.repository_url:
             with tempfile.TemporaryDirectory(prefix="sentinel-repo-") as temp:
                 destination = Path(temp) / "source"
+                update_job(job_id, "running", stage="Cloning repository", progress=0,
+                           log="Repository checkout started.")
                 _clone_repository(request.repository_url, request.branch, destination)
-                results = run_repository_scans(destination, request.scanners)
+                project_name = request.repository_url
+                results = run_repository_scans(destination, request.scanners,
+                    progress_callback=lambda name, state, done, total, meta:
+                        update_job(job_id, "running", stage=f"{name}: {state}",
+                                   progress=int(done * 100 / total),
+                                   log=(f"{name}: {state}" + (f" · {meta['finding_count']} findings · {meta['duration_seconds']}s" if meta else ""))))
         else:
             allowed_root = Path(os.getenv("SCAN_WORKSPACE", "/workspace")).resolve()
             source = Path(request.repository_path).resolve()
             if not source.is_dir() or not source.is_relative_to(allowed_root):
                 raise ValueError("Repository path must be an existing directory under SCAN_WORKSPACE.")
-            results = run_repository_scans(source, request.scanners)
+            project_name = str(source)
+            results = run_repository_scans(source, request.scanners,
+                progress_callback=lambda name, state, done, total, meta:
+                    update_job(job_id, "running", stage=f"{name}: {state}",
+                               progress=int(done * 100 / total),
+                               log=(f"{name}: {state}" + (f" · {meta['finding_count']} findings · {meta['duration_seconds']}s" if meta else ""))))
         serialized = [result.to_dict() for result in results]
-        project_name = request.repository_url or str(Path(request.repository_path).resolve())
         scan_status = "completed" if all(result.status == "completed" for result in results) else "partial"
         scan_id = save_scan(project_name, request.branch or "", scan_status, serialized)
-        update_job(job_id, "completed", scan_id=scan_id)
+        update_job(job_id, "completed", scan_id=scan_id, stage="Completed", progress=100,
+                   log="Scan results persisted.")
     except Exception as exc:
-        update_job(job_id, "failed", error=str(exc)[:1000])
-
+        update_job(job_id, "failed", error=str(exc)[:1000], stage="Failed",
+                   log="Scan execution failed.")
 
 @app.post("/api/v1/scans/repository", status_code=202)
 def scan_repository(request: RepoScanRequest):
