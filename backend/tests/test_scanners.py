@@ -39,7 +39,7 @@ def test_scanner_environment_is_strict_allowlist(monkeypatch):
     monkeypatch.setenv("SEMGREP_SETTINGS_FILE", "/tmp/semgrep.yml")
     env = _scanner_env()
     assert env["PATH"] == "/usr/bin"
-    assert env["SEMGREP_SETTINGS_FILE"] == "/tmp/semgrep.yml"
+    assert "SEMGREP_SETTINGS_FILE" not in env
     assert "DATABASE_URL" not in env
     assert "AWS_ACCESS_KEY_ID" not in env
     assert "GITLAB_TOKEN" not in env
