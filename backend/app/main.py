@@ -327,6 +327,27 @@ def scan_detail(scan_id: int):
         raise HTTPException(status_code=404, detail="Scan not found.")
     return item
 
+def _repository_revision(source: Path, requested: str | None) -> str:
+    if requested:
+        return requested
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(source), "symbolic-ref", "--quiet", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=5, check=False,
+            env={"PATH": os.getenv("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1"},
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()[:200]
+        result = subprocess.run(
+            ["git", "-C", str(source), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=5, check=False,
+            env={"PATH": os.getenv("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1"},
+        )
+        return result.stdout.strip()[:200] if result.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
 def _execute_repository_job(job_id: int, payload: dict):
     update_job(job_id, "running", stage="Preparing repository", progress=0,
                log="Repository scan job started.")
@@ -339,6 +360,7 @@ def _execute_repository_job(job_id: int, payload: dict):
                            log="Repository checkout started.")
                 _clone_repository(request.repository_url, request.branch, destination)
                 project_name = request.repository_url
+                revision = _repository_revision(destination, request.branch)
                 results = run_repository_scans(destination, request.scanners,
                     progress_callback=lambda name, state, done, total, meta:
                         update_job(job_id, "running", stage=f"{name}: {state}",
@@ -350,6 +372,7 @@ def _execute_repository_job(job_id: int, payload: dict):
             if not source.is_dir() or not source.is_relative_to(allowed_root):
                 raise ValueError("Repository path must be an existing directory under SCAN_WORKSPACE.")
             project_name = str(source)
+            revision = _repository_revision(source, request.branch)
             results = run_repository_scans(source, request.scanners,
                 progress_callback=lambda name, state, done, total, meta:
                     update_job(job_id, "running", stage=f"{name}: {state}",
@@ -357,7 +380,7 @@ def _execute_repository_job(job_id: int, payload: dict):
                                log=(f"{name}: {state}" + (f" · {meta['finding_count']} findings · {meta['duration_seconds']}s" if meta else ""))))
         serialized = [result.to_dict() for result in results]
         scan_status = "completed" if all(result.status == "completed" for result in results) else "partial"
-        scan_id = save_scan(project_name, request.branch or "", scan_status, serialized)
+        scan_id = save_scan(project_name, revision, scan_status, serialized)
         update_job(job_id, "completed", scan_id=scan_id, stage="Completed", progress=100,
                    log="Scan results persisted.")
     except Exception as exc:
