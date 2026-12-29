@@ -87,6 +87,7 @@ class DastScanRequest(BaseModel):
 
 class FindingStateRequest(BaseModel):
     project: str = Field(..., min_length=1, max_length=2048)
+    revision: str = Field(default="", max_length=200)
     status: str = Field(..., pattern="^(Open|In Progress|Resolved|False Positive|Risk Accepted)$")
     assignee: str | None = Field(default=None, max_length=200)
     note: str | None = Field(default=None, max_length=4000)
@@ -300,7 +301,8 @@ def findings(limit: int = 1000):
 def triage_finding(finding_id: str, request: FindingStateRequest):
     existing = next(
         (item for item in list_findings(5000)
-         if item.get("id") == finding_id and item.get("project") == request.project),
+         if item.get("id") == finding_id and item.get("project") == request.project
+         and (item.get("revision") or "") == (request.revision or "")),
         None,
     )
     if existing is None:
@@ -315,7 +317,7 @@ def triage_finding(finding_id: str, request: FindingStateRequest):
         raise HTTPException(status_code=400, detail="An expiry date is only valid for Risk Accepted findings.")
     return update_finding_state(
         request.project, finding_id, request.status, request.assignee,
-        request.note, expiry.isoformat() if expiry else None,
+        request.note, expiry.isoformat() if expiry else None, request.revision,
     )
 
 @app.get("/api/v1/scans/{scan_id}")
