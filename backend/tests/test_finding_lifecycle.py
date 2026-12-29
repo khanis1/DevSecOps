@@ -20,7 +20,7 @@ def test_finding_triage_state_roundtrip(configured_settings, monkeypatch):
 
     state = storage.update_finding_state(
         "sample/repository", "finding-123", "Risk Accepted",
-        "security-owner", "Mitigating control in place.", "2027-06-30",
+        "security-owner", "Mitigating control in place.", "2027-06-30", "abc123",
     )
     assert state["status"] == "Risk Accepted"
     refreshed = storage.list_findings()
@@ -39,10 +39,10 @@ def test_status_change_preserves_existing_owner_and_note(configured_settings, mo
     ])
     storage.update_finding_state(
         "sample/repository", "finding-456", "Risk Accepted",
-        "security-owner", "Temporary exception with mitigation.", "2027-06-30",
+        "security-owner", "Temporary exception with mitigation.", "2027-06-30", "abc123",
     )
     updated = storage.update_finding_state(
-        "sample/repository", "finding-456", "Resolved", None, None, None,
+        "sample/repository", "finding-456", "Resolved", None, None, None, "abc123",
     )
     assert updated["status"] == "Resolved"
     assert updated["assignee"] == "security-owner"
