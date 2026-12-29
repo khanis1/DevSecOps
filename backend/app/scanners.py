@@ -478,14 +478,23 @@ def _stabilize(root: Path, results: list[ScanResult]) -> None:
             seen[stable] = seen.get(stable, 0) + 1
             finding.id = hashlib.sha256(f"{stable}|{seen[stable]}".encode()).hexdigest()[:24]
 
-def run_repository_scans(root, selected):
+def run_repository_scans(root, selected, progress_callback=None):
     runners={"semgrep":run_semgrep,"gitleaks":run_gitleaks,"trivy":run_trivy,"ruff":run_ruff,"radon":run_radon}
     with tempfile.TemporaryDirectory(prefix="sentinel-scan-copy-") as temp:
         source = Path(temp) / "source"
         shutil.copytree(root, source, symlinks=True)
         removed = _remove_suppression_files(source)
-        results = [runners[name](source) if name in runners else ScanResult(name,"unsupported",0,[],"Unknown scanner.")
-                   for name in selected]
+        results = []
+        total = max(1, len(selected))
+        for index, name in enumerate(selected, start=1):
+            if progress_callback:
+                progress_callback(name, "running", index - 1, total, None)
+            result = runners[name](source) if name in runners else ScanResult(name,"unsupported",0,[],"Unknown scanner.")
+            results.append(result)
+            if progress_callback:
+                progress_callback(name, result.status, index, total,
+                                  {"duration_seconds": round(result.duration_seconds, 2),
+                                   "finding_count": len(result.findings)})
         policy = [_finding("sentinel-policy", "SAST", f"Repository scanner ignore file was not applied: {name}",
                            "The platform ignored this file so the repository cannot hide its own findings.",
                            severity="INFO", file_path=name, rule_id="sentinel.suppression-file")
