@@ -36,7 +36,7 @@ function App(){
  useEffect(()=>{const close=e=>{if(e.key==="Escape"){setDetailFinding(null);setMobileNavOpen(false)}};window.addEventListener("keydown",close);return ()=>window.removeEventListener("keydown",close)},[]);
  const [lastScan,setLastScan]=useState(null),[apiError,setApiError]=useState("");
  const [apiToken,setApiToken]=useState(()=>window.sessionStorage.getItem("sentinel_api_token")||"");
- const apiFetch=(path,options={})=>fetch(api+path,{...options,headers:{...(options.headers||{}),...(apiToken?{Authorization:"Bearer "+apiToken}:{})}});
+ const apiFetch=React.useCallback((path,options={})=>fetch(api+path,{...options,headers:{...(options.headers||{}),...(apiToken?{Authorization:"Bearer "+apiToken}:{})}}),[api,apiToken]);
  const updateApiToken=input=>{const value=input.trim().replace(/^API_ACCESS_TOKEN\s*=\s*/,"").replace(/^["']+|["']+$/g,"");setApiToken(value);if(value)window.sessionStorage.setItem("sentinel_api_token",value);else window.sessionStorage.removeItem("sentinel_api_token")};
  const notify=m=>{setToast(m);window.setTimeout(()=>setToast(""),4000)};
  async function refresh(){try{const getJson=async path=>{const r=await apiFetch(path);const d=await r.json();if(!r.ok)throw new Error(d.detail||"Request failed");return d};const [history,stored,jobs]=await Promise.all([getJson("/api/v1/scans"),getJson("/api/v1/findings"),getJson("/api/v1/jobs")]);setApiError("");const newest=history.items?.[0]?.id;if(newest&&newest!==lastScanId.current){lastScanId.current=newest;getJson("/api/v1/scans/"+newest).then(setLastScan).catch(()=>{lastScanId.current=null})}setScanHistory(history.items||[]);setJobHistory(jobs.items||[]);setFindings((stored.items||[]).map(toRow));}catch(e){setApiError(e.message)}finally{setLoaded(true)}}
