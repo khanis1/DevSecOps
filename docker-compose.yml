@@ -6,7 +6,7 @@ services:
       SCAN_WORKSPACE: /workspace
       GIT_ALLOWED_HOSTS: ${GIT_ALLOWED_HOSTS:-github.com,gitlab.com,bitbucket.org}
       DATABASE_PATH: /data/devsecops.db
-      CORS_ORIGINS: http://localhost:5173
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
       DAST_ALLOWED_HOSTS: ${DAST_ALLOWED_HOSTS:-}
       DAST_ACTIVE_ENABLED: ${DAST_ACTIVE_ENABLED:-false}
       ZAP_API_URL: http://zap:8080
