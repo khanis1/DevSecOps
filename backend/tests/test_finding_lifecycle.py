@@ -48,3 +48,41 @@ def test_status_change_preserves_existing_owner_and_note(configured_settings, mo
     assert updated["assignee"] == "security-owner"
     assert updated["note"] == "Temporary exception with mitigation."
     assert updated["risk_acceptance_until"] is None
+
+
+def test_finding_triage_isolated_by_branch(configured_settings, monkeypatch):
+    monkeypatch.setattr(storage, "DB_PATH", configured_settings.DB_PATH)
+    for revision in ("main", "develop"):
+        storage.save_scan("sample/repository", revision, "completed", [{
+            "scanner": "semgrep", "status": "completed", "findings": [{
+                "id": "same-finding", "title": "SQL injection", "severity": "HIGH",
+                "scanner": "semgrep", "category": "SAST"
+            }]
+        }])
+    storage.update_finding_state(
+        "sample/repository", "same-finding", "Resolved", "main-owner", "Fixed on main.", None, "main"
+    )
+    items = {(item["revision"]): item for item in storage.list_findings()}
+    assert items["main"]["status"] == "Resolved"
+    assert items["main"]["assignee"] == "main-owner"
+    assert items["develop"]["status"] == "Open"
+    assert items["develop"]["assignee"] is None
+
+
+def test_legacy_project_wide_triage_migrates_to_default_revision(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setattr(storage, "DB_PATH", tmp_path / "legacy.db")
+    with sqlite3.connect(storage.DB_PATH) as db:
+        db.execute("""CREATE TABLE finding_states(
+            project TEXT NOT NULL, finding_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Open',
+            assignee TEXT, note TEXT, risk_acceptance_until TEXT, updated_at TEXT NOT NULL,
+            PRIMARY KEY(project,finding_id))""")
+        db.execute("INSERT INTO finding_states VALUES(?,?,?,?,?,?,?)",
+                   ("sample/repository", "legacy-id", "Resolved", "owner", "old note", None, "2026-01-01"))
+    storage.initialize()
+    state = storage.update_finding_state(
+        "sample/repository", "legacy-id", "Resolved", None, None, None, ""
+    )
+    assert state["revision"] == ""
+    assert state["assignee"] == "owner"
+    assert state["note"] == "old note"
