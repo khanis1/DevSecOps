@@ -57,12 +57,27 @@ def _finding(scanner, category, title, description, **kwargs):
     return Finding(hashlib.sha256(stable.encode()).hexdigest()[:24],scanner,category,severity,
                    str(title)[:500],str(description)[:5000],**kwargs)
 
-_SENSITIVE_ENV = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|ENCRYPTION|GIT_CONFIG", re.I)
-
 def _scanner_env():
-    """Scanners parse untrusted repositories, so they never inherit platform secrets."""
-    env = {k: v for k, v in os.environ.items() if not _SENSITIVE_ENV.search(k)}
-    env.update({"NO_COLOR": "1", "CI": "true"})
+    """Return a deliberately small environment for tools parsing untrusted source trees.
+
+    Do not inherit arbitrary deployment variables: a denylist cannot anticipate every
+    credential provider or secret-bearing variable name.
+    """
+    inherited_path = os.environ.get("PATH", "")
+    env = {
+        "PATH": inherited_path,
+        "HOME": os.environ.get("SENTINEL_SCANNER_HOME", "/tmp/sentinel-scanner-home"),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "LC_ALL": os.environ.get("LC_ALL", os.environ.get("LANG", "C.UTF-8")),
+        "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+        "NO_COLOR": "1",
+        "CI": "true",
+    }
+    # Preserve only explicitly approved, non-secret scanner tuning variables.
+    for name in ("SEMGREP_SETTINGS_FILE", "TRIVY_CACHE_DIR"):
+        value = os.environ.get(name)
+        if value:
+            env[name] = value
     return env
 
 def _run_json(scanner, command, cwd, timeout=600):
