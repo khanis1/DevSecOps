@@ -58,27 +58,14 @@ def _finding(scanner, category, title, description, **kwargs):
                    str(title)[:500],str(description)[:5000],**kwargs)
 
 def _scanner_env():
-    """Return a deliberately small environment for tools parsing untrusted source trees.
-
-    Do not inherit arbitrary deployment variables: a denylist cannot anticipate every
-    credential provider or secret-bearing variable name.
-    """
-    inherited_path = os.environ.get("PATH", "")
-    env = {
-        "PATH": inherited_path,
-        "HOME": os.environ.get("SENTINEL_SCANNER_HOME", "/tmp/sentinel-scanner-home"),
-        "LANG": os.environ.get("LANG", "C.UTF-8"),
-        "LC_ALL": os.environ.get("LC_ALL", os.environ.get("LANG", "C.UTF-8")),
-        "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+    """Return only non-secret process essentials to tools parsing untrusted source trees."""
+    return {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
         "NO_COLOR": "1",
         "CI": "true",
     }
-    # Preserve only explicitly approved, non-secret scanner tuning variables.
-    for name in ("SEMGREP_SETTINGS_FILE", "TRIVY_CACHE_DIR"):
-        value = os.environ.get(name)
-        if value:
-            env[name] = value
-    return env
 
 def _run_json(scanner, command, cwd, timeout=600):
     if not shutil.which(command[0]): raise RuntimeError(f"{scanner} is not installed in the scanner worker.")
@@ -87,8 +74,11 @@ def _run_json(scanner, command, cwd, timeout=600):
     with tempfile.TemporaryDirectory(prefix=f"sentinel-{scanner}-") as temp:
         report=Path(temp)/"report.json"
         command=[arg.replace("{report}",str(report)) for arg in command]
+        scanner_env = _scanner_env()
+        scanner_env.update({"HOME": str(Path(temp) / "home"), "TMPDIR": temp})
+        Path(scanner_env["HOME"]).mkdir(mode=0o700)
         completed=subprocess.run(command,cwd=cwd,capture_output=True,text=True,timeout=timeout,check=False,
-                                 env=_scanner_env())
+                                 env=scanner_env)
         duration=time.monotonic()-started
         if completed.returncode not in (0, 1):
             detail = (completed.stderr or completed.stdout or "No diagnostic output")[-1800:]
