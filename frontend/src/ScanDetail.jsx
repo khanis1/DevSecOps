@@ -20,17 +20,17 @@ export default function ScanDetail({ scanId, apiFetch, toRow, findings, Metric, 
       })
       .catch(e => current && setError(e.message));
     return () => { current = false; };
-  }, [scanId]);
+  }, [scanId, apiFetch]);
 
   const back = <button className="text-link" onClick={onBack}><ArrowLeft size={14}/> Back</button>;
   if (error) return <>{back}<div className="notice problem" role="alert"><b>Cannot load this scan.</b> {error}</div></>;
   if (!scan) return <>{back}<div className="compact-empty" role="status">Loading scan #{scanId}…</div></>;
 
   // Triage status lives with the project-wide findings list, so take it from there.
-  const latest = new Map(findings.filter(f => f.project === scan.project).map(f => [f.id, f]));
+  const latest = new Map(findings.filter(f => f.project === scan.project && (f.revision || "") === (scan.revision || "")).map(f => [f.id, f]));
   const rank = row => { const i = severities.findIndex(([name]) => name === row.severity); return i < 0 ? severities.length : i; };
   const rows = (scan.results || []).flatMap(result => result.findings || []).map(finding => {
-    const row = toRow({ ...finding, project: scan.project });
+    const row = toRow({ ...finding, project: scan.project, revision: scan.revision || "" });
     const state = latest.get(row.id);
     return state ? { ...row, status: state.status, assignee: state.assignee, triage_note: state.triage_note, risk_acceptance_until: state.risk_acceptance_until } : row;
   }).sort((a, b) => rank(a) - rank(b));
