@@ -28,3 +28,18 @@ def test_dast_rejects_local_ip(monkeypatch):
     monkeypatch.setenv("DAST_ALLOWED_HOSTS", "127.0.0.1")
     with pytest.raises(ValueError):
         validate_dast_target("http://127.0.0.1")
+
+
+def test_scanner_environment_is_strict_allowlist(monkeypatch):
+    from app.scanners import _scanner_env
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setenv("DATABASE_URL", "postgres://user:password@db/app")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "must-not-leak")
+    monkeypatch.setenv("GITLAB_TOKEN", "must-not-leak")
+    monkeypatch.setenv("SEMGREP_SETTINGS_FILE", "/tmp/semgrep.yml")
+    env = _scanner_env()
+    assert env["PATH"] == "/usr/bin"
+    assert env["SEMGREP_SETTINGS_FILE"] == "/tmp/semgrep.yml"
+    assert "DATABASE_URL" not in env
+    assert "AWS_ACCESS_KEY_ID" not in env
+    assert "GITLAB_TOKEN" not in env
