@@ -26,6 +26,7 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r requirements-scanners.txt
       - run: python -m compileall -q app
       - name: Validate native Linux installer syntax
         run: bash -n ../scripts/install-native.sh
