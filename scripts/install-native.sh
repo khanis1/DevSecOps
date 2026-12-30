@@ -31,7 +31,7 @@ install_scanner() {
     echo "WARNING: $name is not installed. Install it separately to enable that scanner." >&2
   fi
 }
-for scanner in semgrep gitleaks trivy zap.sh; do install_scanner "$scanner"; done
+for scanner in semgrep gitleaks trivy zap.sh redis-server; do install_scanner "$scanner"; done
 
 if [[ ! -f "$ROOT_DIR/.env" ]]; then
   cp "$ROOT_DIR/.env.example" "$ROOT_DIR/.env"
@@ -40,7 +40,15 @@ if [[ ! -f "$ROOT_DIR/.env" ]]; then
 fi
 
 echo "Native prerequisites installed."
-echo "Start API with:"
+echo "1. Start Redis (install redis-server if it is not available):"
+echo "  redis-server --daemonize yes"
+echo "2. Start OWASP ZAP (install zap.sh if it is not available):"
 echo "  set -a; source '$ROOT_DIR/.env'; set +a"
-echo "  SCAN_WORKSPACE='$WORKSPACE_DIR' DATABASE_PATH='$DATA_DIR/devsecops.db' '$VENV_DIR/bin/uvicorn' app.main:app --app-dir '$ROOT_DIR/backend' --host 127.0.0.1 --port 8000"
-echo "Build the dashboard separately with Node.js 22: cd '$ROOT_DIR/frontend' && npm ci && npm run build"
+echo "  zap.sh -daemon -host 127.0.0.1 -port 8080 -config api.key=\"\$ZAP_API_KEY\" -config api.addrs.addr.name=127.0.0.1 -config api.addrs.addr.regex=false"
+echo "3. Start the API:"
+echo "  set -a; source '$ROOT_DIR/.env'; set +a"
+echo "  SCAN_WORKSPACE='$WORKSPACE_DIR' DATABASE_PATH='$DATA_DIR/devsecops.db' DATABASE_URL='sqlite:///$DATA_DIR/devsecops.db' REDIS_URL='redis://127.0.0.1:6379/0' ZAP_API_URL='http://127.0.0.1:8080' '$VENV_DIR/bin/uvicorn' app.main:app --app-dir '$ROOT_DIR/backend' --host 127.0.0.1 --port 8000"
+echo "4. Start the Celery worker in another terminal:"
+echo "  set -a; source '$ROOT_DIR/.env'; set +a"
+echo "  SCAN_WORKSPACE='$WORKSPACE_DIR' DATABASE_PATH='$DATA_DIR/devsecops.db' DATABASE_URL='sqlite:///$DATA_DIR/devsecops.db' REDIS_URL='redis://127.0.0.1:6379/0' ZAP_API_URL='http://127.0.0.1:8080' '$VENV_DIR/bin/celery' -A app.celery_app:celery_app worker --loglevel=INFO --queues=repository,dast --concurrency=2 --workdir='$ROOT_DIR/backend'"
+echo "5. Build the dashboard with Node.js 22: cd '$ROOT_DIR/frontend' && npm ci && npm run build"

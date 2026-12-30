@@ -56,15 +56,69 @@ def _connect():
     db.execute("CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL)")
     return db
 
-def _load():
+def _read_encrypted_payload():
+    if os.getenv("DATABASE_URL"):
+        from sqlalchemy import select
+        from .db import SessionLocal, current_tenant
+        from .models import TenantIntegrationSettings
+        with SessionLocal() as session:
+            row = session.scalar(select(TenantIntegrationSettings).where(
+                TenantIntegrationSettings.tenant_id == current_tenant()
+            ))
+            if row is not None:
+                return bytes(row.payload)
+        # Only the configured default tenant inherits legacy global SQLite settings.
+        default_tenant = os.getenv("DEFAULT_TENANT_ID", "default")
+        if current_tenant() == default_tenant and DB_PATH.exists():
+            with _connect() as legacy_db:
+                legacy = legacy_db.execute("SELECT payload FROM app_settings WHERE id=1").fetchone()
+            if legacy:
+                _write_encrypted_payload(legacy[0], only_if_absent=True)
+                with SessionLocal() as session:
+                    migrated = session.scalar(select(TenantIntegrationSettings).where(
+                        TenantIntegrationSettings.tenant_id == current_tenant()
+                    ))
+                    return bytes(migrated.payload) if migrated is not None else legacy[0]
+        return None
     if not DB_PATH.exists():
-        return _defaults()
+        return None
     with _connect() as db:
         row = db.execute("SELECT payload FROM app_settings WHERE id=1").fetchone()
-    if not row:
+    return row[0] if row else None
+
+
+def _write_encrypted_payload(payload: bytes, only_if_absent: bool = False):
+    if os.getenv("DATABASE_URL"):
+        from .db import SessionLocal, current_tenant
+        from .models import TenantIntegrationSettings
+        now = datetime.now(timezone.utc)
+        with SessionLocal() as session:
+            values = {"tenant_id": current_tenant(), "payload": payload, "updated_at": now}
+            if session.bind.dialect.name == "postgresql":
+                from sqlalchemy.dialects.postgresql import insert
+            else:
+                from sqlalchemy.dialects.sqlite import insert
+            statement = insert(TenantIntegrationSettings).values(**values)
+            if only_if_absent:
+                statement = statement.on_conflict_do_nothing(index_elements=["tenant_id"])
+            else:
+                statement = statement.on_conflict_do_update(
+                    index_elements=["tenant_id"],
+                    set_={"payload": payload, "updated_at": now},
+                )
+            session.execute(statement)
+            session.commit()
+        return
+    with _connect() as db:
+        db.execute("INSERT INTO app_settings(id,payload) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", (payload,))
+
+
+def _load():
+    encrypted_payload = _read_encrypted_payload()
+    if encrypted_payload is None:
         return _defaults()
     try:
-        data = json.loads(_cipher().decrypt(row[0]).decode())
+        data = json.loads(_cipher().decrypt(encrypted_payload).decode())
     except (InvalidToken, ValueError, json.JSONDecodeError) as exc:
         raise RuntimeError("Stored integration settings cannot be decrypted; verify SETTINGS_ENCRYPTION_KEY.") from exc
     data = {**_defaults(), **data}
@@ -144,8 +198,7 @@ def update_settings(payload: dict):
                 raise ValueError("Add the DAST server hostname to the DAST allowlist before saving it.")
         data["dast_target_url"] = target
     encrypted = _cipher().encrypt(json.dumps(data).encode())
-    with _connect() as db:
-        db.execute("INSERT INTO app_settings(id,payload) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", (encrypted,))
+    _write_encrypted_payload(encrypted)
     return get_settings()
 
 def allowed_git_hosts():
@@ -209,8 +262,7 @@ def list_gitlab_credentials():
 
 def _save_data(data: dict):
     encrypted = _cipher().encrypt(json.dumps(data).encode())
-    with _connect() as db:
-        db.execute("INSERT INTO app_settings(id,payload) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", (encrypted,))
+    _write_encrypted_payload(encrypted)
 
 
 def _credential(data: dict, credential_id: str | None = None):
