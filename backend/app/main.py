@@ -12,9 +12,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from datetime import date
+from datetime import date, datetime
+from typing import Literal
 from .scanners import run_repository_scans, run_zap_baseline, validate_dast_target
-from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, recover_interrupted_jobs, list_findings, update_finding_state)
+from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, recover_interrupted_jobs, list_findings, update_finding_state, create_asset, list_assets, create_normalized_finding, list_normalized_findings)
 from .reporting import build_security_report
 from .github_reviews import fetch_pull_request_reviews
 from .sarif import build_sarif
@@ -36,6 +37,35 @@ class RepoScanRequest(BaseModel):
     repository_url: str | None = Field(default=None, max_length=2048)
     branch: str | None = Field(default=None, max_length=200)
     scanners: list[str] = Field(default_factory=lambda: ["semgrep", "gitleaks", "trivy", "ruff", "radon"])
+
+class AssetCreateRequest(BaseModel):
+    type: Literal["repo", "host", "container", "cloud_resource"]
+    identifier: str = Field(min_length=1, max_length=2048)
+    owner_team: str | None = Field(default=None, max_length=200)
+    environment: str | None = Field(default=None, max_length=100)
+    tags: dict = Field(default_factory=dict)
+
+
+class NormalizedFindingCreateRequest(BaseModel):
+    asset_id: int = Field(gt=0)
+    scanner: str = Field(min_length=1, max_length=64)
+    rule_id: str | None = Field(default=None, max_length=512)
+    title: str = Field(min_length=1, max_length=1000)
+    description: str | None = None
+    severity: Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"]
+    cvss_vector: str | None = Field(default=None, max_length=512)
+    cwe: str | None = Field(default=None, max_length=64)
+    file_path: str | None = Field(default=None, max_length=2048)
+    line: int | None = Field(default=None, ge=1)
+    package: str | None = Field(default=None, max_length=512)
+    version: str | None = Field(default=None, max_length=256)
+    fixed_version: str | None = Field(default=None, max_length=256)
+    status: Literal["open", "triaged", "suppressed", "fixed", "false_positive"] = "open"
+    owner: str | None = Field(default=None, max_length=200)
+    sla_due: datetime | None = None
+    raw_evidence: dict = Field(default_factory=dict)
+    fingerprint: str = Field(pattern="^[a-fA-F0-9]{64}$")
+
 
 def _validate_git_url(value: str) -> str:
     value = value.strip()
@@ -286,6 +316,29 @@ def scanners():
         "dast": [{"id": "owasp-zap", "name": "OWASP ZAP", "mode": "passive baseline", "active_mode": "opt-in"}],
         "quality": [{"id": "ruff", "name": "Ruff"}, {"id": "radon", "name": "Radon complexity and maintainability"}],
     }
+
+@app.post("/api/v1/assets", status_code=201)
+def register_asset(request: AssetCreateRequest):
+    return create_asset(request.type, request.identifier, request.owner_team, request.environment, request.tags)
+
+
+@app.get("/api/v1/assets")
+def assets(limit: int = 500):
+    return {"items": list_assets(limit)}
+
+
+@app.post("/api/v1/normalized-findings", status_code=201)
+def ingest_normalized_finding(request: NormalizedFindingCreateRequest):
+    try:
+        return create_normalized_finding(request.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/normalized-findings")
+def normalized_findings(limit: int = 1000):
+    return {"items": list_normalized_findings(limit)}
+
 
 @app.get("/api/v1/scans")
 def scans():
