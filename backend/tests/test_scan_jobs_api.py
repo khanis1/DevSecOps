@@ -31,10 +31,10 @@ def test_repository_scan_is_queued_and_persisted(tmp_path, configured_settings, 
         result = None
         for _ in range(100):
             result = client.get(f"/api/v1/jobs/{job_id}").json()
-            if result["job"]["status"] in {"completed", "failed", "rejected"}:
+            if result["job"]["status"] in {"succeeded", "partial", "failed"}:
                 break
             time.sleep(0.02)
 
-        assert result["job"]["status"] == "completed"
+        assert result["job"]["status"] == "succeeded"
         assert result["scan"] is not None
         assert result["scan"]["status"] == "completed"
