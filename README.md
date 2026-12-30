@@ -6,11 +6,11 @@ Sentinel is a security-operations workbench that orchestrates established scanni
 
 | Capability | Engine | Coverage |
 |---|---|---|
-| SAST | Semgrep | Static source-code security rules |
+| SAST | Semgrep + Bandit | Multi-rule static source analysis and Python-specific security checks |
 | SCA | Trivy | Dependency CVEs, license signals, and CycloneDX SBOM export |
 | Secrets | Gitleaks + Trivy | Credential and secret detection; secret values are excluded from stored findings |
 | IaC | Trivy | Infrastructure and configuration misconfiguration checks |
-| DAST | OWASP ZAP | Passive baseline testing against explicitly allowlisted public web targets |
+| DAST | OWASP ZAP | In-scope spidering, passive baseline checks, optional AJAX spider discovery, and operator-gated active testing |
 | Code quality | Ruff + Radon | Python linting, cyclomatic complexity and maintainability index |
 | Pull-request review | CodeRabbit GitHub App | Read CodeRabbit review summaries and inline PR comments |
 
@@ -181,3 +181,16 @@ Use either `API_ACCESS_TOKEN` for the default tenant or `TENANT_API_TOKENS` as a
 Repository and DAST submissions are dispatched to Celery and return a `job_id` and `task_id`. Job states include `queued`, `running`, `succeeded`, `failed`, `cancelled`, and `partial`. Query `GET /api/v1/jobs/{job_id}`; request cancellation with `POST /api/v1/jobs/{job_id}/cancel`. Celery tasks have configurable hard and soft time limits. The current deployment uses separate repository and DAST queues, but does not yet provide independent concurrency pools for each individual scanner adapter.
 
 The new SQLAlchemy finding model provides the normalized storage contract (including CVSS, CWE, package, location, ownership, SLA, JSON evidence and fingerprint fields). Existing scanner-result JSON and SARIF/PDF compatibility are retained while the scanner-to-normalized-finding ingestion path is migrated in a subsequent increment. Integration settings remain in the existing encrypted settings store and are not yet tenant-separated; do not treat this phase as complete multi-tenant SaaS isolation for GitLab credentials.
+
+
+## Phase 3 — Advanced SAST (initial increment)
+
+Bandit is integrated as an additional Python security-analysis engine alongside Semgrep. It emits normalized SAST findings with Bandit test IDs, severity, confidence context, source file and line. The platform strips repository-controlled Bandit configuration files from the isolated scan copy so a repository cannot silently suppress the platform's default checks. Bandit is installed in both the scanner image and native scanner requirements.
+
+This increment is an initial Python-focused SAST expansion. The next Phase 3 increments are interprocedural/taint rule coverage, language-aware rule packs, framework-specific security checks, data-flow evidence, and baseline/delta analysis.
+
+## Phase 4 — Advanced DAST (initial increment)
+
+The DAST API now accepts an optional `ajax_spider` flag. When enabled, the ZAP worker runs its traditional in-scope spider and then the ZAP AJAX Spider before passive analysis. This improves route discovery for JavaScript-heavy applications. AJAX discovery is opt-in because it can increase scan duration and depends on the ZAP AJAX Spider add-on being available.
+
+Active scanning remains separately operator-gated and requires explicit authorization confirmation. Host allowlisting, scope restriction, and network-level egress controls remain mandatory. The next Phase 4 increments are authenticated scan contexts, API/OpenAPI import, richer crawling profiles, request/response evidence, and DAST coverage metrics.

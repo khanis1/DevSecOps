@@ -126,6 +126,37 @@ def run_semgrep(root):
         return ScanResult("semgrep",status,duration,findings,warning or stderr or None)
     except Exception as e: return ScanResult("semgrep","failed",0,[],str(e))
 
+def run_bandit(root):
+    """Run Bandit against Python source and normalize security-relevant findings."""
+    try:
+        data, stderr, duration = _run_json(
+            "Bandit",
+            ["bandit", "-r", ".", "-f", "json", "-o", "{report}",
+             "-x", ".git,.venv,node_modules", "-q"],
+            root,
+            600,
+        )
+        findings = []
+        for item in data.get("results", []):
+            severity = str(item.get("issue_severity") or "LOW").upper()
+            confidence = str(item.get("issue_confidence") or "LOW").upper()
+            test_id = item.get("test_id") or "bandit.unknown"
+            findings.append(_finding(
+                "bandit", "SAST", item.get("issue_text") or test_id,
+                item.get("code") or item.get("issue_text") or "Bandit security finding.",
+                severity=severity,
+                file_path=item.get("filename"),
+                line=item.get("line_number"),
+                rule_id=test_id,
+                references=[item["more_info"]] if item.get("more_info") else [],
+                remediation=f"Review Bandit confidence: {confidence}. Apply the remediation guidance for {test_id}.",
+                raw=item,
+            ))
+        return ScanResult("bandit", "completed", duration, findings, stderr or None)
+    except Exception as exc:
+        return ScanResult("bandit", "failed", 0, [], str(exc))
+
+
 def run_gitleaks(root):
     try:
         with tempfile.TemporaryDirectory(prefix="sentinel-gitleaks-config-") as config_dir:
@@ -273,7 +304,7 @@ def _dast_scope_regex(target: str) -> str:
     return f"^{re.escape(parsed.scheme)}://{host_pattern}{port_pattern}(?:/.*)?$"
 
 
-def run_zap_baseline(target, active=False):
+def run_zap_baseline(target, active=False, ajax_spider=False):
     started = time.monotonic()
     base = os.getenv("ZAP_API_URL", "http://zap:8080").rstrip("/")
     key = os.getenv("ZAP_API_KEY", "")
@@ -332,6 +363,28 @@ def run_zap_baseline(target, active=False):
                 time.sleep(2)
             else:
                 raise RuntimeError("ZAP spider scan timed out.")
+
+            if ajax_spider:
+                ajax_start = client.get(
+                    base + "/JSON/ajaxSpider/action/scan/",
+                    params={"apikey": key, "url": target, "inScopeOnly": "true",
+                            "contextName": context_name},
+                )
+                ajax_start.raise_for_status()
+                ajax_deadline = time.monotonic() + 300
+                while time.monotonic() < ajax_deadline:
+                    ajax_state = client.get(
+                        base + "/JSON/ajaxSpider/view/status/", params={"apikey": key}
+                    )
+                    ajax_state.raise_for_status()
+                    if str(ajax_state.json().get("status", "")).lower() == "stopped":
+                        break
+                    time.sleep(2)
+                else:
+                    try:
+                        client.get(base + "/JSON/ajaxSpider/action/stop/", params={"apikey": key})
+                    finally:
+                        raise RuntimeError("ZAP AJAX spider timed out.")
 
             passive_deadline = time.monotonic() + 180
             while time.monotonic() < passive_deadline:
@@ -414,7 +467,7 @@ def run_zap_baseline(target, active=False):
 
 # Files a repository could use to hide its own findings. Removed from the scan copy only.
 _SUPPRESSION_FILES = {
-    ".gitleaks.toml", ".gitleaksignore", ".semgrepignore", ".trivyignore", ".trivyignore.yaml",
+    ".gitleaks.toml", ".gitleaksignore", ".semgrepignore", ".trivyignore", ".trivyignore.yaml", ".bandit",
     "trivy.yaml", "trivy-secret.yaml", "ruff.toml", ".ruff.toml", "radon.cfg", "setup.cfg",
 }
 
@@ -466,7 +519,7 @@ def _stabilize(root: Path, results: list[ScanResult]) -> None:
             finding.id = hashlib.sha256(f"{stable}|{seen[stable]}".encode()).hexdigest()[:24]
 
 def run_repository_scans(root, selected):
-    runners={"semgrep":run_semgrep,"gitleaks":run_gitleaks,"trivy":run_trivy,"ruff":run_ruff,"radon":run_radon}
+    runners={"semgrep":run_semgrep,"bandit":run_bandit,"gitleaks":run_gitleaks,"trivy":run_trivy,"ruff":run_ruff,"radon":run_radon}
     with tempfile.TemporaryDirectory(prefix="sentinel-scan-copy-") as temp:
         source = Path(temp) / "source"
         shutil.copytree(root, source, symlinks=True)

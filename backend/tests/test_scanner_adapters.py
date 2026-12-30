@@ -57,3 +57,28 @@ def test_scanner_unexpected_exit_code_is_failure_even_with_report(tmp_path, monk
         scanners._run_json(
             "FakeScanner", ["fake-scanner", "--output", "{report}"], tmp_path
         )
+
+
+def test_bandit_json_normalization(tmp_path, monkeypatch):
+    payload = {"results": [{
+        "issue_text": "Use of insecure MD5 hash",
+        "issue_severity": "HIGH",
+        "issue_confidence": "HIGH",
+        "test_id": "B324",
+        "filename": "src/crypto.py",
+        "line_number": 42,
+        "more_info": "https://bandit.readthedocs.io/",
+        "code": "hashlib.md5(value)",
+    }]}
+    monkeypatch.setattr(scanners, "_run_json", lambda *a, **k: (payload, "", 0.8))
+    result = scanners.run_bandit(tmp_path)
+    assert result.status == "completed"
+    assert len(result.findings) == 1
+    finding = result.findings[0]
+    assert finding.scanner == "bandit"
+    assert finding.category == "SAST"
+    assert finding.severity == "HIGH"
+    assert finding.rule_id == "B324"
+    assert finding.file_path == "src/crypto.py"
+    assert finding.line == 42
+    assert "bandit" in str(finding.to_dict()).lower()

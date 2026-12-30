@@ -44,3 +44,10 @@ def test_zap_scope_regex_matches_only_exact_target_host_and_port():
     custom_port = _dast_scope_regex("https://staging.example.com:8443")
     assert re.match(custom_port, "https://staging.example.com:8443")
     assert not re.match(custom_port, "https://staging.example.com")
+
+
+def test_dast_request_supports_optional_ajax_spider():
+    request = DastScanRequest(target_url="https://staging.example.com")
+    assert request.ajax_spider is False
+    enabled = DastScanRequest(target_url="https://staging.example.com", ajax_spider=True)
+    assert enabled.ajax_spider is True

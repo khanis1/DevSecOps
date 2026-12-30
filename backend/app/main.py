@@ -116,6 +116,7 @@ class DastScanRequest(BaseModel):
     target_url: str = Field(..., min_length=8, max_length=2048)
     mode: str = Field(default="baseline", pattern="^(baseline|active)$")
     confirm_authorized: bool = False
+    ajax_spider: bool = False
 
 
 class FindingStateRequest(BaseModel):
@@ -326,10 +327,10 @@ def revoke_gitlab_project_token(project_id: int, token_id: int, credential_id: s
 @app.get("/api/v1/scanners")
 def scanners():
     return {
-        "sast": [{"id": "semgrep", "name": "Semgrep"}],
+        "sast": [{"id": "semgrep", "name": "Semgrep"}, {"id": "bandit", "name": "Bandit (Python)"}],
         "sca_iac": [{"id": "trivy", "name": "Trivy"}],
         "secrets": [{"id": "gitleaks", "name": "Gitleaks"}],
-        "dast": [{"id": "owasp-zap", "name": "OWASP ZAP", "mode": "passive baseline", "active_mode": "opt-in"}],
+        "dast": [{"id": "owasp-zap", "name": "OWASP ZAP", "mode": "passive baseline", "ajax_spider": "opt-in", "active_mode": "opt-in"}],
         "quality": [{"id": "ruff", "name": "Ruff"}, {"id": "radon", "name": "Radon complexity and maintainability"}],
     }
 
@@ -533,7 +534,7 @@ def scan_repository(request: RepoScanRequest):
         raise HTTPException(status_code=400, detail="Provide exactly one of repository_url or repository_path.")
     if not request.scanners or len(request.scanners) > 8:
         raise HTTPException(status_code=400, detail="Select between one and eight scanners.")
-    allowed_scanners = {"semgrep", "gitleaks", "trivy", "ruff", "radon"}
+    allowed_scanners = {"semgrep", "bandit", "gitleaks", "trivy", "ruff", "radon"}
     if any(name not in allowed_scanners for name in request.scanners):
         raise HTTPException(status_code=400, detail="One or more requested scanners are unsupported.")
     if request.repository_url:
@@ -560,7 +561,7 @@ def _execute_dast_job(job_id: int, payload: dict):
     update_job(job_id, "running")
     try:
         request = DastScanRequest.model_validate(payload)
-        result = run_zap_baseline(request.target_url, active=request.mode == "active")
+        result = run_zap_baseline(request.target_url, active=request.mode == "active", ajax_spider=request.ajax_spider)
         if result.status == "failed":
             raise RuntimeError(result.error or "DAST scanner failed.")
         serialized = [result.to_dict()]
