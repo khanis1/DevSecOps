@@ -402,7 +402,7 @@ def scan_dast(request: DastScanRequest):
     job_id = create_job("dast", request.target_url, request.model_dump())
     task_id = submit_job(_execute_dast_job, job_id, request.model_dump())
     if not task_id:
-        update_job(job_id, "rejected", error="Scan capacity is full. Retry after a running scan completes.")
+        update_job(job_id, "failed", error="Scan queue is unavailable.")
         raise HTTPException(status_code=503, detail="Scan queue is unavailable. Retry shortly.")
     update_job(job_id, "queued", task_id=task_id)
     return {"job_id": job_id, "task_id": task_id, "status": "queued"}
