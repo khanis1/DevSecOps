@@ -533,7 +533,7 @@ def scan_repository(request: RepoScanRequest):
         raise HTTPException(status_code=400, detail="Provide exactly one of repository_url or repository_path.")
     if not request.scanners or len(request.scanners) > 8:
         raise HTTPException(status_code=400, detail="Select between one and eight scanners.")
-    allowed_scanners = {"semgrep", "gitleaks", "trivy", "ruff", "radon"}
+    allowed_scanners = {"semgrep", "bandit", "gitleaks", "trivy", "ruff", "radon"}
     if any(name not in allowed_scanners for name in request.scanners):
         raise HTTPException(status_code=400, detail="One or more requested scanners are unsupported.")
     if request.repository_url:
