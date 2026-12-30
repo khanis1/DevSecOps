@@ -1,217 +1,262 @@
-"""SQLite persistence for scan runs and normalized findings."""
+"""Tenant-scoped SQLAlchemy persistence for scan history and triage state."""
 from __future__ import annotations
-import json
 import os
-import sqlite3
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from .db import Base, current_tenant
+from .models import Scan, ScanJob, FindingState
 
 DB_PATH = Path(os.getenv("DATABASE_PATH", "/data/devsecops.db"))
+_engine_cache = {}
 
-def connection():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(DB_PATH, timeout=20)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys=ON")
-    db.execute("PRAGMA busy_timeout=20000")
-    return db
 
-@contextmanager
-def session():
-    db = connection()
-    try:
-        with db:
-            yield db
-    finally:
-        db.close()
+def _session_factory():
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        url = "sqlite:///" + str(DB_PATH)
+    if url not in _engine_cache:
+        options = {"pool_pre_ping": True}
+        if url.startswith("sqlite"):
+            options["connect_args"] = {"check_same_thread": False}
+        engine = create_engine(url, **options)
+        _engine_cache[url] = (engine, sessionmaker(bind=engine, autoflush=False, expire_on_commit=False))
+    return _engine_cache[url]
+
 
 def initialize():
-    with session() as db:
-        db.executescript("""
-        CREATE TABLE IF NOT EXISTS scans(
-          id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, revision TEXT,
-          created_at TEXT NOT NULL, status TEXT NOT NULL, results_json TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_scans_created ON scans(created_at DESC);
-        CREATE TABLE IF NOT EXISTS scan_jobs(
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          kind TEXT NOT NULL,
-          project TEXT NOT NULL,
-          status TEXT NOT NULL,
-          request_json TEXT NOT NULL,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          scan_id INTEGER,
-          error TEXT
-        );
-        CREATE INDEX IF NOT EXISTS idx_scan_jobs_created ON scan_jobs(created_at DESC);
-        CREATE TABLE IF NOT EXISTS finding_states(
-          project TEXT NOT NULL,
-          finding_id TEXT NOT NULL,
-          status TEXT NOT NULL DEFAULT 'Open',
-          assignee TEXT,
-          note TEXT,
-          risk_acceptance_until TEXT,
-          updated_at TEXT NOT NULL,
-          PRIMARY KEY(project, finding_id)
-        );
-        """)
+    # Production schema lifecycle is exclusively Alembic-managed. SQLite create_all
+    # is retained only for isolated legacy/unit-test compatibility.
+    engine, _ = _session_factory()
+    if engine.dialect.name == "sqlite":
+        Base.metadata.create_all(engine)
+
+
+def _new_session():
+    _, factory = _session_factory()
+    db = factory()
+    if db.bind.dialect.name == "postgresql":
+        db.connection().exec_driver_sql(
+            "SELECT set_config('sentinel.tenant_id', %s, true)", (current_tenant(),)
+        )
+    return db
+
 
 def save_scan(project: str, revision: str, status: str, results: list[dict]) -> int:
     initialize()
-    with session() as db:
-        cursor = db.execute("INSERT INTO scans(project,revision,created_at,status,results_json) VALUES(?,?,?,?,?)",
-            (project, revision, datetime.now(timezone.utc).isoformat(), status, json.dumps(results)))
-        return int(cursor.lastrowid)
+    with _new_session() as db:
+        row = Scan(tenant_id=current_tenant(), project=project, revision=revision or None,
+                   status=status, results=results)
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row.id
+
 
 def list_scans(limit: int = 50) -> list[dict]:
     initialize()
-    limit = max(1, min(int(limit), 200))
-    with session() as db:
-        rows = db.execute("SELECT id,project,revision,created_at,status,results_json FROM scans ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        items = []
-        for row in rows:
-            item = dict(row)
-            results = json.loads(item.pop("results_json"))
-            item["has_sbom"] = any(
-                bool((result.get("artifacts") or {}).get("sbom_cyclonedx"))
-                for result in results
-            )
-            items.append(item)
-        return items
+    with _new_session() as db:
+        rows = db.scalars(select(Scan).where(Scan.tenant_id == current_tenant())
+                          .order_by(Scan.id.desc()).limit(max(1, min(int(limit), 200)))).all()
+        return [{"id": r.id, "project": r.project, "revision": r.revision or "",
+                 "created_at": r.created_at.isoformat(), "status": r.status,
+                 "has_sbom": any(bool((x.get("artifacts") or {}).get("sbom_cyclonedx")) for x in r.results)}
+                for r in rows]
+
 
 def get_scan(scan_id: int) -> dict | None:
     initialize()
-    with session() as db:
-        row = db.execute("SELECT * FROM scans WHERE id=?", (scan_id,)).fetchone()
-        if row is None:
-            return None
-        result = dict(row)
-        result["results"] = json.loads(result.pop("results_json"))
-        return result
+    with _new_session() as db:
+        row = db.scalar(select(Scan).where(Scan.id == scan_id, Scan.tenant_id == current_tenant()))
+        if row is None: return None
+        return {"id": row.id, "project": row.project, "revision": row.revision or "",
+                "created_at": row.created_at.isoformat(), "status": row.status, "results": row.results}
 
 
 def create_job(kind: str, project: str, request: dict) -> int:
     initialize()
-    now = datetime.now(timezone.utc).isoformat()
-    with session() as db:
-        cursor = db.execute(
-            "INSERT INTO scan_jobs(kind,project,status,request_json,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-            (kind, project, "queued", json.dumps(request), now, now),
-        )
-        return int(cursor.lastrowid)
+    with _new_session() as db:
+        row = ScanJob(tenant_id=current_tenant(), kind=kind, project=project,
+                      status="queued", request=request)
+        db.add(row); db.commit(); db.refresh(row)
+        return row.id
 
 
-def update_job(job_id: int, status: str, scan_id: int | None = None, error: str | None = None) -> None:
-    now = datetime.now(timezone.utc).isoformat()
-    with session() as db:
-        db.execute(
-            "UPDATE scan_jobs SET status=?,updated_at=?,scan_id=COALESCE(?,scan_id),error=? WHERE id=?",
-            (status, now, scan_id, error, job_id),
-        )
+def update_job(job_id: int, status: str, scan_id: int | None = None, error: str | None = None, task_id: str | None = None) -> None:
+    with _new_session() as db:
+        row = db.scalar(select(ScanJob).where(ScanJob.id == job_id, ScanJob.tenant_id == current_tenant()))
+        if row is None: return
+        row.status = status
+        row.updated_at = datetime.now(timezone.utc)
+        if scan_id is not None: row.scan_id = scan_id
+        row.error = error
+        if task_id is not None:
+            row.task_id = task_id
+        db.commit()
+
+
+def _job_dict(row):
+    return {"id": row.id, "kind": row.kind, "project": row.project, "status": row.status,
+            "request": row.request, "created_at": row.created_at.isoformat(),
+            "updated_at": row.updated_at.isoformat(), "scan_id": row.scan_id, "error": row.error, "task_id": row.task_id}
 
 
 def get_job(job_id: int) -> dict | None:
     initialize()
-    with session() as db:
-        row = db.execute("SELECT * FROM scan_jobs WHERE id=?", (job_id,)).fetchone()
-    if row is None:
-        return None
-    item = dict(row)
-    item["request"] = json.loads(item.pop("request_json"))
-    return item
+    with _new_session() as db:
+        row = db.scalar(select(ScanJob).where(ScanJob.id == job_id, ScanJob.tenant_id == current_tenant()))
+        return _job_dict(row) if row else None
 
 
 def list_jobs(limit: int = 50) -> list[dict]:
     initialize()
-    limit = max(1, min(int(limit), 200))
-    with session() as db:
-        rows = db.execute(
-            "SELECT id,kind,project,status,created_at,updated_at,scan_id,error FROM scan_jobs ORDER BY id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
-    return [dict(row) for row in rows]
+    with _new_session() as db:
+        rows = db.scalars(select(ScanJob).where(ScanJob.tenant_id == current_tenant())
+                          .order_by(ScanJob.id.desc()).limit(max(1, min(int(limit), 200)))).all()
+        return [_job_dict(row) for row in rows]
 
 
 def recover_interrupted_jobs() -> None:
-    """Mark in-flight jobs interrupted after an API process restart."""
-    now = datetime.now(timezone.utc).isoformat()
-    with session() as db:
-        db.execute(
-            "UPDATE scan_jobs SET status='interrupted',updated_at=?,error=? WHERE status IN ('queued','running')",
-            (now, "API process restarted before this scan job completed."),
-        )
+    # Celery owns queued work across API restarts; only stale running states are recovered.
+    # Do not mark queued jobs interrupted because they may still be waiting in Redis.
+    with _new_session() as db:
+        rows = db.scalars(select(ScanJob).where(ScanJob.tenant_id == current_tenant(),
+                                                ScanJob.status == "running")).all()
+        for row in rows:
+            row.status = "failed"
+            row.error = "Worker/API process restarted while this scan was running."
+            row.updated_at = datetime.now(timezone.utc)
+        db.commit()
 
 
 def list_findings(limit: int = 1000) -> list[dict]:
-    """Latest record per finding. A finding missing from the newest completed run of its
-    scanner (same project and branch) is reported as Resolved."""
+    """Build compatibility finding view from latest scan results and tenant-scoped triage."""
     initialize()
-    limit = max(1, min(int(limit), 5000))
-    with session() as db:
-        rows = db.execute(
-            "SELECT project,revision,created_at,results_json FROM scans ORDER BY id DESC LIMIT 200"
-        ).fetchall()
-        states = {
-            (row["project"], row["finding_id"]): dict(row)
-            for row in db.execute("SELECT * FROM finding_states").fetchall()
-        }
+    with _new_session() as db:
+        rows = db.scalars(select(Scan).where(Scan.tenant_id == current_tenant())
+                          .order_by(Scan.id.desc()).limit(200)).all()
+        states = {(s.project, s.finding_id): s for s in db.scalars(
+            select(FindingState).where(FindingState.tenant_id == current_tenant())).all()}
     items, superseded, current = {}, set(), set()
     for row in rows:
-        project = row["project"]
-        for scanner in json.loads(row["results_json"]):
-            run = (project, row["revision"] or "", scanner.get("scanner"))
+        project = row.project
+        for scanner in row.results:
+            run = (project, row.revision or "", scanner.get("scanner"))
             for finding in scanner.get("findings", []):
-                finding_id = finding.get("id")
-                if not finding_id:
-                    continue
-                key = (project, finding_id)
-                if run not in superseded:
-                    current.add(key)
-                if key not in items:
-                    items[key] = {**finding, "project": project, "last_seen_at": row["created_at"]}
-            if scanner.get("status") == "completed":
-                superseded.add(run)
+                fid = finding.get("id")
+                if not fid: continue
+                key = (project, fid)
+                if run not in superseded: current.add(key)
+                if key not in items: items[key] = {**finding, "project": project, "last_seen_at": row.created_at.isoformat()}
+            if scanner.get("status") == "completed": superseded.add(run)
     for key, item in items.items():
-        state = states.get(key, {})
-        status = state.get("status", "Open")
-        if key not in current and status in ("Open", "In Progress"):
-            status = "Resolved"
-        elif key in current and status == "Resolved" and item["last_seen_at"] > state.get("updated_at", ""):
-            status = "Open"  # seen again after it was closed
-        item.update({
-            "status": status,
-            "assignee": state.get("assignee"),
-            "triage_note": state.get("note"),
-            "risk_acceptance_until": state.get("risk_acceptance_until"),
-            "updated_at": state.get("updated_at"),
-        })
-    return sorted(items.values(), key=lambda item: item["status"] == "Resolved")[:limit]
+        state = states.get(key)
+        status = state.status if state else "Open"
+        if key not in current and status in ("Open", "In Progress"): status = "Resolved"
+        elif key in current and status == "Resolved" and item["last_seen_at"] > state.updated_at.isoformat(): status = "Open"
+        item.update({"status": status, "assignee": state.assignee if state else None,
+                     "triage_note": state.note if state else None,
+                     "risk_acceptance_until": state.risk_acceptance_until if state else None,
+                     "updated_at": state.updated_at.isoformat() if state else None})
+    return sorted(items.values(), key=lambda item: item["status"] == "Resolved")[:max(1, min(int(limit), 5000))]
 
 
-def update_finding_state(
-    project: str,
-    finding_id: str,
-    status: str,
-    assignee: str | None,
-    note: str | None,
-    risk_acceptance_until: str | None,
-) -> dict:
+def update_finding_state(project: str, finding_id: str, status: str, assignee: str | None,
+                         note: str | None, risk_acceptance_until: str | None) -> dict:
     initialize()
-    now = datetime.now(timezone.utc).isoformat()
-    with session() as db:
-        db.execute(
-            """INSERT INTO finding_states(project,finding_id,status,assignee,note,risk_acceptance_until,updated_at)
-               VALUES(?,?,?,?,?,?,?)
-               ON CONFLICT(project,finding_id) DO UPDATE SET
-                 status=excluded.status,assignee=COALESCE(excluded.assignee,finding_states.assignee),
-                 note=COALESCE(excluded.note,finding_states.note),
-                 risk_acceptance_until=excluded.risk_acceptance_until,updated_at=excluded.updated_at""",
-            (project, finding_id, status, assignee, note, risk_acceptance_until, now),
-        )
-        row = db.execute(
-            "SELECT * FROM finding_states WHERE project=? AND finding_id=?",
-            (project, finding_id),
-        ).fetchone()
-    return dict(row)
+    with _new_session() as db:
+        row = db.scalar(select(FindingState).where(FindingState.tenant_id == current_tenant(),
+            FindingState.project == project, FindingState.finding_id == finding_id))
+        if row is None:
+            row = FindingState(tenant_id=current_tenant(), project=project, finding_id=finding_id,
+                               status=status, assignee=assignee, note=note,
+                               risk_acceptance_until=risk_acceptance_until)
+            db.add(row)
+        else:
+            row.status = status
+            if assignee is not None: row.assignee = assignee
+            if note is not None: row.note = note
+            row.risk_acceptance_until = risk_acceptance_until
+            row.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return {"project": row.project, "finding_id": row.finding_id, "status": row.status,
+                "assignee": row.assignee, "note": row.note,
+                "risk_acceptance_until": row.risk_acceptance_until, "updated_at": row.updated_at.isoformat()}
+
+
+def create_asset(asset_type: str, identifier: str, owner_team: str | None = None,
+                 environment: str | None = None, tags: dict | None = None) -> dict:
+    from .models import Asset
+    initialize()
+    with _new_session() as db:
+        row = db.scalar(select(Asset).where(Asset.tenant_id == current_tenant(),
+            Asset.type == asset_type, Asset.identifier == identifier))
+        now = datetime.now(timezone.utc)
+        if row is None:
+            row = Asset(tenant_id=current_tenant(), type=asset_type, identifier=identifier,
+                        owner_team=owner_team, environment=environment, tags=tags or {})
+            db.add(row)
+        else:
+            row.owner_team = owner_team
+            row.environment = environment
+            row.tags = tags or {}
+            row.last_seen = now
+        db.commit()
+        db.refresh(row)
+        return {"id": row.id, "type": row.type, "identifier": row.identifier,
+                "owner_team": row.owner_team, "environment": row.environment, "tags": row.tags,
+                "first_seen": row.first_seen.isoformat(), "last_seen": row.last_seen.isoformat()}
+
+
+def list_assets(limit: int = 500) -> list[dict]:
+    from .models import Asset
+    initialize()
+    with _new_session() as db:
+        rows = db.scalars(select(Asset).where(Asset.tenant_id == current_tenant())
+                          .order_by(Asset.id.desc()).limit(max(1, min(int(limit), 2000)))).all()
+        return [{"id": r.id, "type": r.type, "identifier": r.identifier, "owner_team": r.owner_team,
+                 "environment": r.environment, "tags": r.tags, "first_seen": r.first_seen.isoformat(),
+                 "last_seen": r.last_seen.isoformat()} for r in rows]
+
+
+def create_normalized_finding(payload: dict) -> dict:
+    from .models import Asset, Finding
+    initialize()
+    with _new_session() as db:
+        asset = db.scalar(select(Asset).where(Asset.id == payload["asset_id"],
+                                              Asset.tenant_id == current_tenant()))
+        if asset is None:
+            raise ValueError("Asset was not found in this tenant.")
+        row = db.scalar(select(Finding).where(Finding.tenant_id == current_tenant(),
+                                              Finding.fingerprint == payload["fingerprint"]))
+        now = datetime.now(timezone.utc)
+        if row is None:
+            row = Finding(tenant_id=current_tenant(), **payload)
+            db.add(row)
+        else:
+            row.last_seen = now
+            row.raw_evidence = payload.get("raw_evidence") or {}
+        db.commit()
+        db.refresh(row)
+        return normalized_finding_dict(row)
+
+
+def normalized_finding_dict(row) -> dict:
+    return {"id": row.id, "asset_id": row.asset_id, "scanner": row.scanner, "rule_id": row.rule_id,
+            "title": row.title, "description": row.description, "severity": row.severity,
+            "cvss_vector": row.cvss_vector, "cwe": row.cwe, "file_path": row.file_path, "line": row.line,
+            "package": row.package, "version": row.version, "fixed_version": row.fixed_version,
+            "first_seen": row.first_seen.isoformat(), "last_seen": row.last_seen.isoformat(),
+            "status": row.status, "owner": row.owner,
+            "sla_due": row.sla_due.isoformat() if row.sla_due else None,
+            "raw_evidence": row.raw_evidence, "fingerprint": row.fingerprint}
+
+
+def list_normalized_findings(limit: int = 1000) -> list[dict]:
+    from .models import Finding
+    initialize()
+    with _new_session() as db:
+        rows = db.scalars(select(Finding).where(Finding.tenant_id == current_tenant())
+                          .order_by(Finding.last_seen.desc()).limit(max(1, min(int(limit), 5000)))).all()
+        return [normalized_finding_dict(row) for row in rows]

@@ -12,15 +12,17 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from datetime import date
+from datetime import date, datetime
+from typing import Literal
 from .scanners import run_repository_scans, run_zap_baseline, validate_dast_target
-from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, recover_interrupted_jobs, list_findings, update_finding_state)
+from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, recover_interrupted_jobs, list_findings, update_finding_state, create_asset, list_assets, create_normalized_finding, list_normalized_findings)
 from .reporting import build_security_report
 from .github_reviews import fetch_pull_request_reviews
 from .sarif import build_sarif
 from . import settings as integration_settings
 from .security import enforce_api_access
 from .jobs import submit_job
+from .celery_app import celery_app
 import json
 
 app = FastAPI(title="Sentinel DevSecOps API", version="2.1.0",
@@ -35,6 +37,35 @@ class RepoScanRequest(BaseModel):
     repository_url: str | None = Field(default=None, max_length=2048)
     branch: str | None = Field(default=None, max_length=200)
     scanners: list[str] = Field(default_factory=lambda: ["semgrep", "gitleaks", "trivy", "ruff", "radon"])
+
+class AssetCreateRequest(BaseModel):
+    type: Literal["repo", "host", "container", "cloud_resource"]
+    identifier: str = Field(min_length=1, max_length=2048)
+    owner_team: str | None = Field(default=None, max_length=200)
+    environment: str | None = Field(default=None, max_length=100)
+    tags: dict = Field(default_factory=dict)
+
+
+class NormalizedFindingCreateRequest(BaseModel):
+    asset_id: int = Field(gt=0)
+    scanner: str = Field(min_length=1, max_length=64)
+    rule_id: str | None = Field(default=None, max_length=512)
+    title: str = Field(min_length=1, max_length=1000)
+    description: str | None = None
+    severity: Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"]
+    cvss_vector: str | None = Field(default=None, max_length=512)
+    cwe: str | None = Field(default=None, max_length=64)
+    file_path: str | None = Field(default=None, max_length=2048)
+    line: int | None = Field(default=None, ge=1)
+    package: str | None = Field(default=None, max_length=512)
+    version: str | None = Field(default=None, max_length=256)
+    fixed_version: str | None = Field(default=None, max_length=256)
+    status: Literal["open", "triaged", "suppressed", "fixed", "false_positive"] = "open"
+    owner: str | None = Field(default=None, max_length=200)
+    sla_due: datetime | None = None
+    raw_evidence: dict = Field(default_factory=dict)
+    fingerprint: str = Field(pattern="^[a-fA-F0-9]{64}$")
+
 
 def _validate_git_url(value: str) -> str:
     value = value.strip()
@@ -286,6 +317,29 @@ def scanners():
         "quality": [{"id": "ruff", "name": "Ruff"}, {"id": "radon", "name": "Radon complexity and maintainability"}],
     }
 
+@app.post("/api/v1/assets", status_code=201)
+def register_asset(request: AssetCreateRequest):
+    return create_asset(request.type, request.identifier, request.owner_team, request.environment, request.tags)
+
+
+@app.get("/api/v1/assets")
+def assets(limit: int = 500):
+    return {"items": list_assets(limit)}
+
+
+@app.post("/api/v1/normalized-findings", status_code=201)
+def ingest_normalized_finding(request: NormalizedFindingCreateRequest):
+    try:
+        return create_normalized_finding(request.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/normalized-findings")
+def normalized_findings(limit: int = 1000):
+    return {"items": list_normalized_findings(limit)}
+
+
 @app.get("/api/v1/scans")
 def scans():
     return {"items": list_scans()}
@@ -344,7 +398,7 @@ def _execute_repository_job(job_id: int, payload: dict):
         project_name = request.repository_url or str(Path(request.repository_path).resolve())
         scan_status = "completed" if all(result.status == "completed" for result in results) else "partial"
         scan_id = save_scan(project_name, request.branch or "", scan_status, serialized)
-        update_job(job_id, "completed", scan_id=scan_id)
+        update_job(job_id, "partial" if scan_status == "partial" else "succeeded", scan_id=scan_id)
     except Exception as exc:
         update_job(job_id, "failed", error=str(exc)[:1000])
 
@@ -368,10 +422,12 @@ def scan_repository(request: RepoScanRequest):
             raise HTTPException(status_code=400, detail="Repository path must be an existing directory under SCAN_WORKSPACE.")
         project = str(source)
     job_id = create_job("repository", project, request.model_dump())
-    if not submit_job(_execute_repository_job, job_id, request.model_dump()):
-        update_job(job_id, "rejected", error="Scan capacity is full. Retry after a running scan completes.")
-        raise HTTPException(status_code=429, detail="Scan capacity is full. Retry shortly.")
-    return {"job_id": job_id, "status": "queued"}
+    task_id = submit_job(_execute_repository_job, job_id, request.model_dump())
+    if not task_id:
+        update_job(job_id, "failed", error="Scan queue is unavailable.")
+        raise HTTPException(status_code=503, detail="Scan queue is unavailable. Retry shortly.")
+    update_job(job_id, "queued", task_id=task_id)
+    return {"job_id": job_id, "task_id": task_id, "status": "queued"}
 
 def _execute_dast_job(job_id: int, payload: dict):
     update_job(job_id, "running")
@@ -381,7 +437,7 @@ def _execute_dast_job(job_id: int, payload: dict):
         if result.status == "failed":
             raise RuntimeError(result.error or "DAST scanner failed.")
         scan_id = save_scan(request.target_url, "", result.status, [result.to_dict()])
-        update_job(job_id, "completed", scan_id=scan_id)
+        update_job(job_id, "partial" if result.status == "partial" else "succeeded", scan_id=scan_id)
     except Exception as exc:
         update_job(job_id, "failed", error=str(exc)[:1000])
 
@@ -397,10 +453,12 @@ def scan_dast(request: DastScanRequest):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     job_id = create_job("dast", request.target_url, request.model_dump())
-    if not submit_job(_execute_dast_job, job_id, request.model_dump()):
-        update_job(job_id, "rejected", error="Scan capacity is full. Retry after a running scan completes.")
-        raise HTTPException(status_code=429, detail="Scan capacity is full. Retry shortly.")
-    return {"job_id": job_id, "status": "queued"}
+    task_id = submit_job(_execute_dast_job, job_id, request.model_dump())
+    if not task_id:
+        update_job(job_id, "failed", error="Scan queue is unavailable.")
+        raise HTTPException(status_code=503, detail="Scan queue is unavailable. Retry shortly.")
+    update_job(job_id, "queued", task_id=task_id)
+    return {"job_id": job_id, "task_id": task_id, "status": "queued"}
 
 
 @app.get("/api/v1/jobs")
@@ -415,6 +473,20 @@ def scan_job_detail(job_id: int):
         raise HTTPException(status_code=404, detail="Scan job not found.")
     scan = get_scan(item["scan_id"]) if item.get("scan_id") else None
     return {"job": item, "scan": scan}
+
+@app.post("/api/v1/jobs/{job_id}/cancel")
+def cancel_scan_job(job_id: int):
+    item = get_job(job_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Scan job not found.")
+    if item["status"] not in {"queued", "running"}:
+        raise HTTPException(status_code=409, detail=f"Job cannot be cancelled from state {item['status']}.")
+    task_id = item.get("task_id")
+    if task_id:
+        celery_app.control.revoke(task_id, terminate=True, signal="SIGTERM")
+    update_job(job_id, "cancelled", error="Cancellation requested by an authorized tenant user.")
+    return {"job_id": job_id, "status": "cancelled"}
+
 
 @app.get("/api/v1/reviews/github/{owner}/{repo}/{number}")
 def github_reviews(owner: str, repo: str, number: int):

@@ -1,25 +1,15 @@
-"""Bounded in-process scan executor with durable job state in SQLite."""
-from __future__ import annotations
-
-import os
-import threading
-from concurrent.futures import ThreadPoolExecutor
+"""Dispatch scanner execution to Celery workers with authenticated tenant context."""
 from typing import Callable
+from .celery_app import celery_app
+from .db import current_tenant
 
-_WORKERS = max(1, min(int(os.getenv("SCAN_WORKERS", "2")), 8))
-_QUEUE = max(0, min(int(os.getenv("SCAN_QUEUE_SIZE", "8")), 64))
-_EXECUTOR = ThreadPoolExecutor(max_workers=_WORKERS, thread_name_prefix="sentinel-scan")
-_CAPACITY = threading.BoundedSemaphore(_WORKERS + _QUEUE)
-
-
-def submit_job(function: Callable, *args) -> bool:
-    """Submit a job if the bounded worker+queue capacity is available."""
-    if not _CAPACITY.acquire(blocking=False):
-        return False
+def submit_job(function: Callable, *args) -> str | None:
+    task_names = {"_execute_repository_job": "sentinel.repository_scan", "_execute_dast_job": "sentinel.dast_scan"}
+    task_name = task_names.get(getattr(function, "__name__", ""))
+    if task_name is None:
+        raise ValueError("Unsupported Sentinel background task.")
     try:
-        future = _EXECUTOR.submit(function, *args)
-        future.add_done_callback(lambda _future: _CAPACITY.release())
-        return True
+        result = celery_app.send_task(task_name, args=[*args, current_tenant()])
+        return result.id
     except Exception:
-        _CAPACITY.release()
-        raise
+        return None
