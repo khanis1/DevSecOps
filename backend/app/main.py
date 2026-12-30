@@ -400,11 +400,16 @@ def _ingest_normalized_findings(project: str, results: list[dict], asset_type: s
         scanner_name = str(scanner_result.get("scanner") or "unknown")[:64]
         for finding in scanner_result.get("findings") or []:
             scanner = str(finding.get("scanner") or scanner_name)[:64]
-            stable_id = finding.get("id") or hashlib.sha256(
-                json.dumps(finding, sort_keys=True, default=str).encode()
-            ).hexdigest()
+            identity = {
+                key: finding.get(key)
+                for key in ("rule_id", "cve", "package", "file_path", "line", "url")
+                if finding.get(key) is not None
+            }
+            if not identity:
+                identity = {"scanner_finding_id": finding.get("id") or finding.get("title")}
             fingerprint = hashlib.sha256(
-                f"{asset_type}:{project}:{scanner}:{stable_id}".encode()
+                f"{asset_type}:{project}:{scanner}:".encode()
+                + json.dumps(identity, sort_keys=True, default=str).encode()
             ).hexdigest()
             severity = str(finding.get("severity") or "UNKNOWN").upper()
             if severity not in accepted:
@@ -414,7 +419,8 @@ def _ingest_normalized_findings(project: str, results: list[dict], asset_type: s
                 line = None
             evidence = {
                 key: finding.get(key)
-                for key in ("cve", "url", "references", "category", "remediation")
+                for key in ("cve", "url", "references", "category", "remediation",
+                            "known_exploited", "kev", "exploit_available", "cvss_score")
                 if finding.get(key) is not None
             }
             create_normalized_finding({
@@ -426,6 +432,7 @@ def _ingest_normalized_findings(project: str, results: list[dict], asset_type: s
                 "severity": severity,
                 "file_path": finding.get("file_path"),
                 "line": line,
+                "cwe": finding.get("cwe"),
                 "package": finding.get("package"),
                 "version": finding.get("installed_version") or finding.get("version"),
                 "fixed_version": finding.get("fixed_version"),
