@@ -31,3 +31,20 @@ def test_does_not_correlate_across_assets_or_single_scanner_duplicates():
     result = build_finding_intelligence(assets, findings)
     assert result["correlations"] == []
     assert result["attack_paths"] == []
+
+
+def test_scores_business_criticality_and_sensitive_data_context():
+    assets = [{
+        "id": 7, "type": "repo", "identifier": "billing-api",
+        "environment": "staging",
+        "tags": {"critical_service": True, "contains_sensitive_data": True},
+    }]
+    findings = [{
+        "id": 70, "asset_id": 7, "scanner": "semgrep",
+        "title": "Insecure authorization check", "severity": "MEDIUM",
+        "status": "open", "raw_evidence": {},
+    }]
+    result = build_finding_intelligence(assets, findings)
+    assert result["findings"][0]["risk_score"] == 72
+    assert "business-critical service" in result["findings"][0]["risk_factors"]
+    assert "sensitive-data asset" in result["findings"][0]["risk_factors"]
