@@ -268,12 +268,34 @@ def normalized_finding_dict(row) -> dict:
 
 
 def list_normalized_findings(limit: int = 1000) -> list[dict]:
-    from .models import Finding
+    from .models import Asset, Finding, FindingState
     initialize()
     with _new_session() as db:
         rows = db.scalars(select(Finding).where(Finding.tenant_id == current_tenant())
                           .order_by(Finding.last_seen.desc()).limit(max(1, min(int(limit), 5000)))).all()
-        return [normalized_finding_dict(row) for row in rows]
+        assets = {row.id: row.identifier for row in db.scalars(
+            select(Asset).where(Asset.tenant_id == current_tenant())
+        ).all()}
+        states = {(row.project, row.finding_id): row for row in db.scalars(
+            select(FindingState).where(FindingState.tenant_id == current_tenant())
+        ).all()}
+        result = []
+        status_map = {
+            "Open": "open", "In Progress": "in_progress", "Resolved": "resolved",
+            "False Positive": "false_positive", "Risk Accepted": "accepted_risk",
+        }
+        for row in rows:
+            item = normalized_finding_dict(row)
+            scanner_id = (row.raw_evidence or {}).get("id")
+            project = assets.get(row.asset_id)
+            state = states.get((project, scanner_id)) if project and scanner_id else None
+            if state is not None:
+                item["status"] = status_map.get(state.status, row.status)
+                item["owner"] = state.assignee
+                item["analyst_note"] = state.note
+                item["risk_acceptance_until"] = state.risk_acceptance_until
+            result.append(item)
+        return result
 
 
 def persist_finding_correlations(groups: list[dict], mark_missing_inactive: bool = True) -> dict[str, dict]:
