@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from datetime import date, datetime
 from typing import Literal
 from .scanners import run_repository_scans, run_zap_baseline, validate_dast_target
-from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, recover_interrupted_jobs, list_findings, update_finding_state, create_asset, list_assets, create_normalized_finding, list_normalized_findings)
+from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, list_findings, update_finding_state, create_asset, list_assets, create_normalized_finding, list_normalized_findings, persist_finding_correlations, update_finding_correlation, update_asset_metadata)
 from .reporting import build_security_report
 from .github_reviews import fetch_pull_request_reviews
 from .sarif import build_sarif
@@ -23,7 +23,9 @@ from . import settings as integration_settings
 from .security import enforce_api_access
 from .jobs import submit_job
 from .celery_app import celery_app
+from .correlation import build_finding_intelligence
 import json
+import hashlib
 
 app = FastAPI(title="Sentinel DevSecOps API", version="2.1.0",
               description="Unified SAST, SCA, secrets, DAST, quality and pull-request review orchestration.")
@@ -123,10 +125,24 @@ class FindingStateRequest(BaseModel):
     note: str | None = Field(default=None, max_length=4000)
     risk_acceptance_until: date | None = None
 
+
+class CorrelationStateRequest(BaseModel):
+    status: Literal["open", "confirmed", "false_positive", "accepted_risk"]
+    assignee: str | None = Field(default=None, max_length=200)
+    note: str | None = Field(default=None, max_length=4000)
+
+
+class AssetMetadataRequest(BaseModel):
+    environment: Literal["development", "test", "staging", "production"] | None = None
+    owner_team: str | None = Field(default=None, max_length=200)
+    tags: dict[str, bool] | None = None
+
 @app.on_event("startup")
 def startup():
     initialize()
-    recover_interrupted_jobs()
+    # Do not mark every running job failed on API startup: another API replica
+    # or a Celery worker may still be processing it. Celery late acknowledgements
+    # and worker-lost redelivery own recovery of in-flight tasks.
 
 @app.get("/health")
 def health():
@@ -372,12 +388,108 @@ def triage_finding(finding_id: str, request: FindingStateRequest):
         request.note, expiry.isoformat() if expiry else None,
     )
 
+@app.patch("/api/v1/assets/{asset_id}")
+def patch_asset_metadata(asset_id: int, request: AssetMetadataRequest):
+    payload = request.model_dump(exclude_unset=True)
+    allowed_tags = {"internet_facing", "publicly_accessible", "public", "critical_service", "contains_sensitive_data"}
+    if "tags" in payload and not set(payload["tags"]).issubset(allowed_tags):
+        raise HTTPException(status_code=400, detail="Unsupported asset tag.")
+    result = update_asset_metadata(asset_id, payload)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Asset was not found in this tenant.")
+    return result
+
+
+@app.get("/api/v1/analytics/finding-intelligence")
+def finding_intelligence(limit: int = 5000):
+    """Return tenant-scoped cross-scanner correlation, risk scores and attack paths."""
+    if limit < 1 or limit > 5000:
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 5000.")
+    normalized = list_normalized_findings(limit)
+    result = build_finding_intelligence(list_assets(2000), normalized)
+    states = persist_finding_correlations(
+        result["correlations"], mark_missing_inactive=len(normalized) < limit
+    )
+    for group in result["correlations"]:
+        group.update(states.get(group["correlation_id"], {}))
+    return result
+
+
+@app.patch("/api/v1/analytics/correlations/{correlation_id}")
+def triage_finding_correlation(correlation_id: str, request: CorrelationStateRequest):
+    if not re.fullmatch(r"[a-f0-9]{20}", correlation_id):
+        raise HTTPException(status_code=400, detail="Invalid correlation identifier.")
+    if request.status in {"false_positive", "accepted_risk"} and not (request.note or "").strip():
+        raise HTTPException(status_code=400, detail="A documented analyst note is required for this decision.")
+    if request.status == "accepted_risk" and not (request.assignee or "").strip():
+        raise HTTPException(status_code=400, detail="Accepted risk requires a named owner.")
+    result = update_finding_correlation(
+        correlation_id, request.status, request.assignee, request.note
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="Correlation group was not found in this tenant.")
+    return result
+
+
 @app.get("/api/v1/scans/{scan_id}")
 def scan_detail(scan_id: int):
     item = get_scan(scan_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Scan not found.")
     return item
+
+def _ingest_normalized_findings(project: str, results: list[dict], asset_type: str = "repo") -> int:
+    """Persist scanner output into the tenant-scoped asset/finding inventory."""
+    asset = create_asset(asset_type, project)
+    accepted = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"}
+    ingested = 0
+    for scanner_result in results:
+        scanner_name = str(scanner_result.get("scanner") or "unknown")[:64]
+        for finding in scanner_result.get("findings") or []:
+            scanner = str(finding.get("scanner") or scanner_name)[:64]
+            identity = {
+                key: finding.get(key)
+                for key in ("rule_id", "cve", "package", "file_path", "line", "url")
+                if finding.get(key) is not None
+            }
+            if not identity:
+                identity = {"scanner_finding_id": finding.get("id") or finding.get("title")}
+            fingerprint = hashlib.sha256(
+                f"{asset_type}:{project}:{scanner}:".encode()
+                + json.dumps(identity, sort_keys=True, default=str).encode()
+            ).hexdigest()
+            severity = str(finding.get("severity") or "UNKNOWN").upper()
+            if severity not in accepted:
+                severity = "INFO"
+            line = finding.get("line")
+            if not isinstance(line, int) or line < 1:
+                line = None
+            evidence = {
+                key: finding.get(key)
+                for key in ("id", "cve", "url", "references", "category", "remediation",
+                            "known_exploited", "kev", "exploit_available", "cvss_score")
+                if finding.get(key) is not None
+            }
+            create_normalized_finding({
+                "asset_id": asset["id"],
+                "scanner": scanner,
+                "rule_id": finding.get("rule_id"),
+                "title": str(finding.get("title") or "Untitled finding")[:1000],
+                "description": finding.get("description"),
+                "severity": severity,
+                "file_path": finding.get("file_path"),
+                "line": line,
+                "cwe": finding.get("cwe"),
+                "package": finding.get("package"),
+                "version": finding.get("installed_version") or finding.get("version"),
+                "fixed_version": finding.get("fixed_version"),
+                "status": "open",
+                "raw_evidence": evidence,
+                "fingerprint": fingerprint,
+            })
+            ingested += 1
+    return ingested
+
 
 def _execute_repository_job(job_id: int, payload: dict):
     update_job(job_id, "running")
@@ -398,7 +510,16 @@ def _execute_repository_job(job_id: int, payload: dict):
         project_name = request.repository_url or str(Path(request.repository_path).resolve())
         scan_status = "completed" if all(result.status == "completed" for result in results) else "partial"
         scan_id = save_scan(project_name, request.branch or "", scan_status, serialized)
-        update_job(job_id, "partial" if scan_status == "partial" else "succeeded", scan_id=scan_id)
+        try:
+            _ingest_normalized_findings(project_name, serialized, "repo")
+        except Exception as ingest_error:
+            update_job(job_id, "partial", scan_id=scan_id,
+                       error=f"Scan completed but normalized finding ingestion failed: {str(ingest_error)[:800]}")
+            return
+        update_job(job_id, "partial" if scan_status == "partial" else "completed", scan_id=scan_id)
+    except (TimeoutError, ConnectionError, subprocess.TimeoutExpired, httpx.TransportError) as exc:
+        update_job(job_id, "running", error=f"Transient scanner failure; retry is being scheduled: {str(exc)[:800]}")
+        raise
     except Exception as exc:
         update_job(job_id, "failed", error=str(exc)[:1000])
 
@@ -436,8 +557,18 @@ def _execute_dast_job(job_id: int, payload: dict):
         result = run_zap_baseline(request.target_url, active=request.mode == "active")
         if result.status == "failed":
             raise RuntimeError(result.error or "DAST scanner failed.")
-        scan_id = save_scan(request.target_url, "", result.status, [result.to_dict()])
-        update_job(job_id, "partial" if result.status == "partial" else "succeeded", scan_id=scan_id)
+        serialized = [result.to_dict()]
+        scan_id = save_scan(request.target_url, "", result.status, serialized)
+        try:
+            _ingest_normalized_findings(request.target_url, serialized, "host")
+        except Exception as ingest_error:
+            update_job(job_id, "partial", scan_id=scan_id,
+                       error=f"DAST completed but normalized finding ingestion failed: {str(ingest_error)[:800]}")
+            return
+        update_job(job_id, "partial" if result.status == "partial" else "completed", scan_id=scan_id)
+    except (TimeoutError, ConnectionError, subprocess.TimeoutExpired, httpx.TransportError) as exc:
+        update_job(job_id, "running", error=f"Transient DAST failure; retry is being scheduled: {str(exc)[:800]}")
+        raise
     except Exception as exc:
         update_job(job_id, "failed", error=str(exc)[:1000])
 

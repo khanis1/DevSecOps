@@ -84,15 +84,31 @@ def create_job(kind: str, project: str, request: dict) -> int:
 
 
 def update_job(job_id: int, status: str, scan_id: int | None = None, error: str | None = None, task_id: str | None = None) -> None:
+    terminal = {"completed", "partial", "failed", "cancelled", "rejected", "interrupted"}
     with _new_session() as db:
         row = db.scalar(select(ScanJob).where(ScanJob.id == job_id, ScanJob.tenant_id == current_tenant()))
-        if row is None: return
-        row.status = status
-        row.updated_at = datetime.now(timezone.utc)
-        if scan_id is not None: row.scan_id = scan_id
-        row.error = error
+        if row is None:
+            return
         if task_id is not None:
             row.task_id = task_id
+        # The dispatcher may persist its task ID after a fast worker has already
+        # started or completed. Never let that late "queued" write regress state.
+        if row.status in terminal:
+            if row.status == status and error is not None:
+                row.error = error
+            db.commit()
+            return
+        if status == "queued" and row.status != "queued":
+            db.commit()
+            return
+        if status == "running" and row.status not in {"queued", "running"}:
+            db.commit()
+            return
+        row.status = status
+        row.updated_at = datetime.now(timezone.utc)
+        if scan_id is not None:
+            row.scan_id = scan_id
+        row.error = error
         db.commit()
 
 
@@ -115,19 +131,6 @@ def list_jobs(limit: int = 50) -> list[dict]:
         rows = db.scalars(select(ScanJob).where(ScanJob.tenant_id == current_tenant())
                           .order_by(ScanJob.id.desc()).limit(max(1, min(int(limit), 200)))).all()
         return [_job_dict(row) for row in rows]
-
-
-def recover_interrupted_jobs() -> None:
-    # Celery owns queued work across API restarts; only stale running states are recovered.
-    # Do not mark queued jobs interrupted because they may still be waiting in Redis.
-    with _new_session() as db:
-        rows = db.scalars(select(ScanJob).where(ScanJob.tenant_id == current_tenant(),
-                                                ScanJob.status == "running")).all()
-        for row in rows:
-            row.status = "failed"
-            row.error = "Worker/API process restarted while this scan was running."
-            row.updated_at = datetime.now(timezone.utc)
-        db.commit()
 
 
 def list_findings(limit: int = 1000) -> list[dict]:
@@ -198,9 +201,13 @@ def create_asset(asset_type: str, identifier: str, owner_team: str | None = None
                         owner_team=owner_team, environment=environment, tags=tags or {})
             db.add(row)
         else:
-            row.owner_team = owner_team
-            row.environment = environment
-            row.tags = tags or {}
+            # Scanner ingestion must not erase analyst-maintained asset context.
+            if owner_team is not None:
+                row.owner_team = owner_team
+            if environment is not None:
+                row.environment = environment
+            if tags is not None:
+                row.tags = tags
             row.last_seen = now
         db.commit()
         db.refresh(row)
@@ -235,8 +242,15 @@ def create_normalized_finding(payload: dict) -> dict:
             row = Finding(tenant_id=current_tenant(), **payload)
             db.add(row)
         else:
+            # Refresh scanner-owned attributes while preserving analyst triage state.
+            for field in (
+                "scanner", "rule_id", "title", "description", "severity",
+                "cvss_vector", "cwe", "file_path", "line", "package",
+                "version", "fixed_version", "raw_evidence",
+            ):
+                if field in payload:
+                    setattr(row, field, payload[field])
             row.last_seen = now
-            row.raw_evidence = payload.get("raw_evidence") or {}
         db.commit()
         db.refresh(row)
         return normalized_finding_dict(row)
@@ -254,9 +268,142 @@ def normalized_finding_dict(row) -> dict:
 
 
 def list_normalized_findings(limit: int = 1000) -> list[dict]:
-    from .models import Finding
+    from .models import Asset, Finding, FindingState
     initialize()
     with _new_session() as db:
         rows = db.scalars(select(Finding).where(Finding.tenant_id == current_tenant())
                           .order_by(Finding.last_seen.desc()).limit(max(1, min(int(limit), 5000)))).all()
-        return [normalized_finding_dict(row) for row in rows]
+        assets = {row.id: row.identifier for row in db.scalars(
+            select(Asset).where(Asset.tenant_id == current_tenant())
+        ).all()}
+        states = {(row.project, row.finding_id): row for row in db.scalars(
+            select(FindingState).where(FindingState.tenant_id == current_tenant())
+        ).all()}
+        result = []
+        status_map = {
+            "Open": "open", "In Progress": "in_progress", "Resolved": "resolved",
+            "False Positive": "false_positive", "Risk Accepted": "accepted_risk",
+        }
+        for row in rows:
+            item = normalized_finding_dict(row)
+            scanner_id = (row.raw_evidence or {}).get("id")
+            project = assets.get(row.asset_id)
+            state = states.get((project, scanner_id)) if project and scanner_id else None
+            if state is not None:
+                item["status"] = status_map.get(state.status, row.status)
+                item["owner"] = state.assignee
+                item["analyst_note"] = state.note
+                item["risk_acceptance_until"] = state.risk_acceptance_until
+            result.append(item)
+        return result
+
+
+def persist_finding_correlations(groups: list[dict], mark_missing_inactive: bool = True) -> dict[str, dict]:
+    """Upsert active correlation groups while preserving analyst decisions."""
+    from .models import FindingCorrelation
+    initialize()
+    now = datetime.now(timezone.utc)
+    with _new_session() as db:
+        existing = db.scalars(select(FindingCorrelation).where(
+            FindingCorrelation.tenant_id == current_tenant()
+        )).all()
+        by_id = {row.correlation_id: row for row in existing}
+        active_ids = set()
+        for group in groups:
+            correlation_id = str(group["correlation_id"])
+            active_ids.add(correlation_id)
+            row = by_id.get(correlation_id)
+            values = {
+                "asset_id": group["asset_id"],
+                "correlation_key": group["correlation_key"],
+                "finding_ids": group["finding_ids"],
+                "scanners": group["scanners"],
+                "max_risk_score": group["max_risk_score"],
+                "title": group["title"],
+                "active": True,
+                "last_seen": now,
+            }
+            if row is None:
+                row = FindingCorrelation(
+                    tenant_id=current_tenant(),
+                    correlation_id=correlation_id,
+                    **values,
+                )
+                db.add(row)
+                by_id[correlation_id] = row
+            else:
+                for key, value in values.items():
+                    setattr(row, key, value)
+                row.updated_at = now
+        if mark_missing_inactive:
+            for row in existing:
+                if row.correlation_id not in active_ids:
+                    row.active = False
+                    row.updated_at = now
+        db.commit()
+        return {
+            key: {
+                "status": row.status,
+                "assignee": row.assignee,
+                "note": row.note,
+                "active": row.active,
+                "first_seen": row.first_seen.isoformat(),
+                "last_seen": row.last_seen.isoformat(),
+                "updated_at": row.updated_at.isoformat(),
+            }
+            for key, row in by_id.items()
+        }
+
+
+def update_finding_correlation(correlation_id: str, status: str,
+                               assignee: str | None = None, note: str | None = None) -> dict | None:
+    from .models import FindingCorrelation
+    initialize()
+    with _new_session() as db:
+        row = db.scalar(select(FindingCorrelation).where(
+            FindingCorrelation.tenant_id == current_tenant(),
+            FindingCorrelation.correlation_id == correlation_id,
+        ))
+        if row is None:
+            return None
+        row.status = status
+        if assignee is not None:
+            row.assignee = assignee
+        if note is not None:
+            row.note = note
+        row.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return {
+            "correlation_id": row.correlation_id,
+            "status": row.status,
+            "assignee": row.assignee,
+            "note": row.note,
+            "active": row.active,
+            "updated_at": row.updated_at.isoformat(),
+        }
+
+
+def update_asset_metadata(asset_id: int, payload: dict) -> dict | None:
+    from .models import Asset
+    initialize()
+    with _new_session() as db:
+        row = db.scalar(select(Asset).where(
+            Asset.id == asset_id, Asset.tenant_id == current_tenant()
+        ))
+        if row is None:
+            return None
+        if "environment" in payload:
+            row.environment = payload["environment"]
+        if "owner_team" in payload:
+            row.owner_team = payload["owner_team"]
+        if "tags" in payload:
+            row.tags = {**(row.tags or {}), **payload["tags"]}
+        row.last_seen = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(row)
+        return {
+            "id": row.id, "type": row.type, "identifier": row.identifier,
+            "owner_team": row.owner_team, "environment": row.environment,
+            "tags": row.tags, "first_seen": row.first_seen.isoformat(),
+            "last_seen": row.last_seen.isoformat(),
+        }

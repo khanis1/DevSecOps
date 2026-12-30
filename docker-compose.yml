@@ -24,11 +24,22 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
+  db-init:
+    image: postgres:16-alpine
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      SENTINEL_APP_PASSWORD: ${SENTINEL_APP_PASSWORD:?Set SENTINEL_APP_PASSWORD in .env}
+    volumes:
+      - ./deploy/postgres/ensure-app-role.sh:/usr/local/bin/ensure-app-role.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/ensure-app-role.sh"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
   api:
     build: {context: ./backend}
     command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
     environment:
-      DATABASE_URL: postgresql+psycopg://sentinel:${POSTGRES_PASSWORD}@postgres:5432/sentinel
+      DATABASE_URL: postgresql+psycopg://sentinel_app:${SENTINEL_APP_PASSWORD}@postgres:5432/sentinel
       REDIS_URL: redis://redis:6379/0
       SCAN_WORKSPACE: /workspace
       GIT_ALLOWED_HOSTS: ${GIT_ALLOWED_HOSTS:-github.com,gitlab.com,bitbucket.org}
@@ -50,6 +61,7 @@ services:
     ports: ["127.0.0.1:8000:8000"]
     depends_on:
       postgres: {condition: service_healthy}
+      db-init: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
       zap: {condition: service_started}
     restart: unless-stopped
@@ -57,7 +69,7 @@ services:
     build: {context: ./backend}
     command: ["celery", "-A", "app.celery_app:celery_app", "worker", "--loglevel=INFO", "--queues=repository,dast", "--concurrency=${SCAN_WORKERS:-2}"]
     environment:
-      DATABASE_URL: postgresql+psycopg://sentinel:${POSTGRES_PASSWORD}@postgres:5432/sentinel
+      DATABASE_URL: postgresql+psycopg://sentinel_app:${SENTINEL_APP_PASSWORD}@postgres:5432/sentinel
       REDIS_URL: redis://redis:6379/0
       SCAN_WORKSPACE: /workspace
       GIT_ALLOWED_HOSTS: ${GIT_ALLOWED_HOSTS:-github.com,gitlab.com,bitbucket.org}
@@ -77,6 +89,7 @@ services:
       - sentinel-data:/data
     depends_on:
       postgres: {condition: service_healthy}
+      db-init: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
       zap: {condition: service_started}
     restart: unless-stopped
@@ -88,7 +101,7 @@ services:
   frontend:
     build:
       context: ./frontend
-      args: 
+      args:
         VITE_API_BASE_URL: "${VITE_API_BASE_URL:-http://localhost:8000}"
     ports: ["127.0.0.1:5173:80"]
     depends_on: [api]
