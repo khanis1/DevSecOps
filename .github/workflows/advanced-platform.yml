@@ -72,7 +72,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U sentinel -d sentinel"
+          --health-cmd "pg_isready -U sentinel_admin -d sentinel"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
@@ -92,7 +92,7 @@ jobs:
           PGPASSWORD: sentinel
         run: |
           psql -h localhost -U sentinel_admin -d sentinel -v app_password=sentinel_app_ci <<'SQL'
-          SELECT format('CREATE ROLE sentinel_app LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS', :'app_password') \\gexec
+          SELECT format('CREATE ROLE sentinel_app LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS', :'app_password') \gexec
           ALTER DATABASE sentinel OWNER TO sentinel_app;
           SQL
       - name: Apply PostgreSQL migrations and verify tenant isolation

@@ -8,7 +8,7 @@ psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
 SELECT format(
   'CREATE ROLE sentinel_app LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS',
   :'app_password'
-) \\gexec
+) \gexec
 ALTER DATABASE sentinel OWNER TO sentinel_app;
 GRANT CONNECT ON DATABASE sentinel TO sentinel_app;
 SQL
