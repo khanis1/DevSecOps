@@ -492,6 +492,9 @@ def _ingest_normalized_findings(project: str, results: list[dict], asset_type: s
 
 
 def _execute_repository_job(job_id: int, payload: dict):
+    current_job = get_job(job_id)
+    if current_job is None or current_job["status"] in {"completed", "partial", "failed", "cancelled"}:
+        return
     update_job(job_id, "running")
     try:
         request = RepoScanRequest.model_validate(payload)
@@ -551,6 +554,9 @@ def scan_repository(request: RepoScanRequest):
     return {"job_id": job_id, "task_id": task_id, "status": "queued"}
 
 def _execute_dast_job(job_id: int, payload: dict):
+    current_job = get_job(job_id)
+    if current_job is None or current_job["status"] in {"completed", "partial", "failed", "cancelled"}:
+        return
     update_job(job_id, "running")
     try:
         request = DastScanRequest.model_validate(payload)
