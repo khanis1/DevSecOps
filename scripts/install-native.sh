@@ -42,5 +42,5 @@ fi
 echo "Native prerequisites installed."
 echo "Start API with:"
 echo "  set -a; source '$ROOT_DIR/.env'; set +a"
-echo "  SCAN_WORKSPACE='$WORKSPACE_DIR' DATABASE_PATH='$DATA_DIR/devsecops.db' '$VENV_DIR/bin/uvicorn' app.main:app --app-dir '$ROOT_DIR/backend' --host 127.0.0.1 --port 8000"
+echo "  SCAN_WORKSPACE='$WORKSPACE_DIR' DATABASE_PATH='$DATA_DIR/devsecops.db' DATABASE_URL='sqlite:///$DATA_DIR/devsecops.db' '$VENV_DIR/bin/uvicorn' app.main:app --app-dir '$ROOT_DIR/backend' --host 127.0.0.1 --port 8000"
 echo "Build the dashboard separately with Node.js 22: cd '$ROOT_DIR/frontend' && npm ci && npm run build"
