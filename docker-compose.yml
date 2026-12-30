@@ -88,7 +88,8 @@ services:
   frontend:
     build:
       context: ./frontend
-      args: {VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}}
+      args: 
+        VITE_API_BASE_URL: "${VITE_API_BASE_URL:-http://localhost:8000}"
     ports: ["127.0.0.1:5173:80"]
     depends_on: [api]
     restart: unless-stopped
