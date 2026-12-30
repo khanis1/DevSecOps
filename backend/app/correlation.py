@@ -94,7 +94,7 @@ def build_finding_intelligence(assets: list[dict], findings: list[dict]) -> dict
                             "identifier": asset["identifier"], "environment": asset.get("environment")}}
         enriched.append(record)
         key = _correlation_key(item)
-        if key:
+        if key and item.get("status") in {"open", "in_progress"}:
             groups[(int(item["asset_id"]), key)].append(record)
 
     correlated = []
@@ -117,7 +117,8 @@ def build_finding_intelligence(assets: list[dict], findings: list[dict]) -> dict
         related = [item for item in enriched if item["asset"]["id"] == asset["id"]]
         tags = asset.get("tags") or {}
         exposed = bool(tags.get("internet_facing") or tags.get("publicly_accessible") or tags.get("public"))
-        critical = [item for item in related if item["severity"] in {"CRITICAL", "HIGH"} and item["status"] == "open"]
+        critical = [item for item in related if item["severity"] in {"CRITICAL", "HIGH"}
+                    and item["status"] in {"open", "in_progress"}]
         if exposed and critical:
             paths.append({
                 "path_id": hashlib.sha256(f"exposure:{asset['id']}".encode()).hexdigest()[:20],
@@ -135,6 +136,8 @@ def build_finding_intelligence(assets: list[dict], findings: list[dict]) -> dict
     enriched.sort(key=lambda item: (-item["risk_score"], item["id"]))
     return {"summary": {"findings_analyzed": len(enriched), "correlation_groups": len(correlated),
                         "candidate_attack_paths": len(paths),
-                        "critical_or_high": sum(item["severity"] in {"CRITICAL", "HIGH"} for item in enriched)},
+                        "critical_or_high": sum(item["severity"] in {"CRITICAL", "HIGH"}
+                                                and item["status"] in {"open", "in_progress"}
+                                                for item in enriched)},
             "findings": enriched, "correlations": correlated, "attack_paths": paths,
             "assets": assets}
