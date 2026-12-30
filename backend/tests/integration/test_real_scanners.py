@@ -18,11 +18,11 @@ def crafted_repository(tmp_path):
     root = tmp_path / "fixture"
     root.mkdir()
     (root / "unsafe.py").write_text(
-        'import subprocess\\n'
-        'def execute(user_input):\\n'
-        '    return subprocess.run(user_input, shell=True)\\n'
-        'def evaluate(user_input):\\n'
-        '    return eval(user_input)\\n',
+        'import subprocess\n'
+        'def execute(user_input):\n'
+        '    return subprocess.run(user_input, shell=True)\n'
+        'def evaluate(user_input):\n'
+        '    return eval(user_input)\n',
         encoding="utf-8",
     )
     # Synthetically shaped GitHub token; this value is intentionally fake.
