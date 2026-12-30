@@ -33,6 +33,12 @@ def test_scan_output_is_ingested_into_normalized_inventory(configured_settings, 
     assert findings[0]["scanner"] == "trivy"
     assert findings[0]["package"] == "example-package"
     assert findings[0]["raw_evidence"]["cve"] == "CVE-2026-12345"
+    metadata = storage.update_asset_metadata(assets[0]["id"], {
+        "environment": "production",
+        "tags": {"internet_facing": True, "critical_service": True},
+        "owner_team": "AppSec",
+    })
+    assert metadata["environment"] == "production"
 
     # Re-ingestion refreshes scanner-owned evidence without creating duplicates.
     results[0]["findings"][0]["severity"] = "MEDIUM"
@@ -42,3 +48,7 @@ def test_scan_output_is_ingested_into_normalized_inventory(configured_settings, 
     assert len(refreshed) == 1
     assert refreshed[0]["severity"] == "MEDIUM"
     assert refreshed[0]["description"] == "Updated advisory description."
+    refreshed_asset = storage.list_assets()[0]
+    assert refreshed_asset["environment"] == "production"
+    assert refreshed_asset["tags"]["internet_facing"] is True
+    assert refreshed_asset["owner_team"] == "AppSec"
