@@ -18,7 +18,7 @@ def upgrade():
         sa.Column("kind", sa.String(32), nullable=False), sa.Column("project", sa.String(2048), nullable=False),
         sa.Column("status", sa.String(24), nullable=False), sa.Column("request", postgresql.JSONB(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False), sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("scan_id", sa.Integer(), sa.ForeignKey("scans.id")), sa.Column("error", sa.Text()))
+        sa.Column("scan_id", sa.Integer(), sa.ForeignKey("scans.id")), sa.Column("error", sa.Text()), sa.Column("task_id", sa.String(128), unique=True))
     op.create_index("ix_scan_jobs_tenant_id", "scan_jobs", ["tenant_id"])
     op.create_table("assets", sa.Column("id", sa.Integer(), primary_key=True),
         sa.Column("tenant_id", sa.String(64), nullable=False, server_default="default"), sa.Column("type", sa.String(32), nullable=False),
