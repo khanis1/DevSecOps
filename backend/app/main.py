@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from datetime import date, datetime
 from typing import Literal
 from .scanners import run_repository_scans, run_zap_baseline, validate_dast_target
-from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, list_findings, update_finding_state, create_asset, list_assets, create_normalized_finding, list_normalized_findings, persist_finding_correlations, update_finding_correlation)
+from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, list_findings, update_finding_state, create_asset, list_assets, create_normalized_finding, list_normalized_findings, persist_finding_correlations, update_finding_correlation, update_asset_metadata)
 from .reporting import build_security_report
 from .github_reviews import fetch_pull_request_reviews
 from .sarif import build_sarif
@@ -130,6 +130,12 @@ class CorrelationStateRequest(BaseModel):
     status: Literal["open", "confirmed", "false_positive", "accepted_risk"]
     assignee: str | None = Field(default=None, max_length=200)
     note: str | None = Field(default=None, max_length=4000)
+
+
+class AssetMetadataRequest(BaseModel):
+    environment: Literal["development", "test", "staging", "production"] | None = None
+    owner_team: str | None = Field(default=None, max_length=200)
+    tags: dict[str, bool] | None = None
 
 @app.on_event("startup")
 def startup():
@@ -381,6 +387,18 @@ def triage_finding(finding_id: str, request: FindingStateRequest):
         request.project, finding_id, request.status, request.assignee,
         request.note, expiry.isoformat() if expiry else None,
     )
+
+@app.patch("/api/v1/assets/{asset_id}")
+def patch_asset_metadata(asset_id: int, request: AssetMetadataRequest):
+    payload = request.model_dump(exclude_unset=True)
+    allowed_tags = {"internet_facing", "publicly_accessible", "public", "critical_service", "contains_sensitive_data"}
+    if "tags" in payload and not set(payload["tags"]).issubset(allowed_tags):
+        raise HTTPException(status_code=400, detail="Unsupported asset tag.")
+    result = update_asset_metadata(asset_id, payload)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Asset was not found in this tenant.")
+    return result
+
 
 @app.get("/api/v1/analytics/finding-intelligence")
 def finding_intelligence(limit: int = 5000):
