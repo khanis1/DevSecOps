@@ -466,7 +466,7 @@ def _ingest_normalized_findings(project: str, results: list[dict], asset_type: s
                 line = None
             evidence = {
                 key: finding.get(key)
-                for key in ("cve", "url", "references", "category", "remediation",
+                for key in ("id", "cve", "url", "references", "category", "remediation",
                             "known_exploited", "kev", "exploit_available", "cvss_score")
                 if finding.get(key) is not None
             }
