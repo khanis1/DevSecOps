@@ -23,6 +23,7 @@ from . import settings as integration_settings
 from .security import enforce_api_access
 from .jobs import submit_job
 from .celery_app import celery_app
+from .correlation import build_finding_intelligence
 import json
 
 app = FastAPI(title="Sentinel DevSecOps API", version="2.1.0",
@@ -371,6 +372,14 @@ def triage_finding(finding_id: str, request: FindingStateRequest):
         request.project, finding_id, request.status, request.assignee,
         request.note, expiry.isoformat() if expiry else None,
     )
+
+@app.get("/api/v1/analytics/finding-intelligence")
+def finding_intelligence(limit: int = 5000):
+    """Return tenant-scoped cross-scanner correlation, risk scores and attack paths."""
+    if limit < 1 or limit > 5000:
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 5000.")
+    return build_finding_intelligence(list_assets(2000), list_normalized_findings(limit))
+
 
 @app.get("/api/v1/scans/{scan_id}")
 def scan_detail(scan_id: int):
