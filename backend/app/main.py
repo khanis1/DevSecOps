@@ -21,6 +21,7 @@ from .sarif import build_sarif
 from . import settings as integration_settings
 from .security import enforce_api_access
 from .jobs import submit_job
+from .celery_app import celery_app
 import json
 
 app = FastAPI(title="Sentinel DevSecOps API", version="2.1.0",
@@ -419,6 +420,20 @@ def scan_job_detail(job_id: int):
         raise HTTPException(status_code=404, detail="Scan job not found.")
     scan = get_scan(item["scan_id"]) if item.get("scan_id") else None
     return {"job": item, "scan": scan}
+
+@app.post("/api/v1/jobs/{job_id}/cancel")
+def cancel_scan_job(job_id: int):
+    item = get_job(job_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Scan job not found.")
+    if item["status"] not in {"queued", "running"}:
+        raise HTTPException(status_code=409, detail=f"Job cannot be cancelled from state {item['status']}.")
+    task_id = item.get("task_id")
+    if task_id:
+        celery_app.control.revoke(task_id, terminate=True, signal="SIGTERM")
+    update_job(job_id, "cancelled", error="Cancellation requested by an authorized tenant user.")
+    return {"job_id": job_id, "status": "cancelled"}
+
 
 @app.get("/api/v1/reviews/github/{owner}/{repo}/{number}")
 def github_reviews(owner: str, repo: str, number: int):
