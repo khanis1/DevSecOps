@@ -39,7 +39,7 @@ def test_real_semgrep_detects_fixture_and_ignores_repository_suppression(crafted
     results = run_repository_scans(crafted_repository, ["semgrep"])
     semgrep = next(item for item in results if item.scanner == "semgrep")
     assert semgrep.status in {"completed", "partial"}
-    assert any(f.rule_id == "sentinel.python.subprocess-shell-true" for f in semgrep.findings)
+    assert any(f.rule_id == "sentinel.python.dynamic-eval" for f in semgrep.findings)
     policy = next(item for item in results if item.scanner == "sentinel-policy")
     assert {f.file_path for f in policy.findings} >= {".semgrepignore", ".gitleaksignore"}
 
