@@ -15,7 +15,7 @@ COPY app ./app
 COPY rules ./rules
 COPY migrations ./migrations
 COPY alembic.ini ./alembic.ini
-RUN semgrep --version && gitleaks version && trivy --version && ruff --version && radon --version
+RUN semgrep --version && bandit --version && gitleaks version && trivy --version && ruff --version && radon --version
 RUN useradd --create-home --uid 10001 appuser && mkdir -p /workspace /data && chown -R appuser:appuser /workspace /data /app
 USER appuser
 EXPOSE 8000
