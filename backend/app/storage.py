@@ -235,8 +235,15 @@ def create_normalized_finding(payload: dict) -> dict:
             row = Finding(tenant_id=current_tenant(), **payload)
             db.add(row)
         else:
+            # Refresh scanner-owned attributes while preserving analyst triage state.
+            for field in (
+                "scanner", "rule_id", "title", "description", "severity",
+                "cvss_vector", "cwe", "file_path", "line", "package",
+                "version", "fixed_version", "raw_evidence",
+            ):
+                if field in payload:
+                    setattr(row, field, payload[field])
             row.last_seen = now
-            row.raw_evidence = payload.get("raw_evidence") or {}
         db.commit()
         db.refresh(row)
         return normalized_finding_dict(row)
