@@ -84,15 +84,31 @@ def create_job(kind: str, project: str, request: dict) -> int:
 
 
 def update_job(job_id: int, status: str, scan_id: int | None = None, error: str | None = None, task_id: str | None = None) -> None:
+    terminal = {"completed", "partial", "failed", "cancelled", "rejected", "interrupted"}
     with _new_session() as db:
         row = db.scalar(select(ScanJob).where(ScanJob.id == job_id, ScanJob.tenant_id == current_tenant()))
-        if row is None: return
-        row.status = status
-        row.updated_at = datetime.now(timezone.utc)
-        if scan_id is not None: row.scan_id = scan_id
-        row.error = error
+        if row is None:
+            return
         if task_id is not None:
             row.task_id = task_id
+        # The dispatcher may persist its task ID after a fast worker has already
+        # started or completed. Never let that late "queued" write regress state.
+        if row.status in terminal:
+            if row.status == status and error is not None:
+                row.error = error
+            db.commit()
+            return
+        if status == "queued" and row.status != "queued":
+            db.commit()
+            return
+        if status == "running" and row.status not in {"queued", "running"}:
+            db.commit()
+            return
+        row.status = status
+        row.updated_at = datetime.now(timezone.utc)
+        if scan_id is not None:
+            row.scan_id = scan_id
+        row.error = error
         db.commit()
 
 
@@ -115,19 +131,6 @@ def list_jobs(limit: int = 50) -> list[dict]:
         rows = db.scalars(select(ScanJob).where(ScanJob.tenant_id == current_tenant())
                           .order_by(ScanJob.id.desc()).limit(max(1, min(int(limit), 200)))).all()
         return [_job_dict(row) for row in rows]
-
-
-def recover_interrupted_jobs() -> None:
-    # Celery owns queued work across API restarts; only stale running states are recovered.
-    # Do not mark queued jobs interrupted because they may still be waiting in Redis.
-    with _new_session() as db:
-        rows = db.scalars(select(ScanJob).where(ScanJob.tenant_id == current_tenant(),
-                                                ScanJob.status == "running")).all()
-        for row in rows:
-            row.status = "failed"
-            row.error = "Worker/API process restarted while this scan was running."
-            row.updated_at = datetime.now(timezone.utc)
-        db.commit()
 
 
 def list_findings(limit: int = 1000) -> list[dict]:
