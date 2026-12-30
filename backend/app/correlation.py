@@ -130,4 +130,5 @@ def build_finding_intelligence(assets: list[dict], findings: list[dict]) -> dict
     return {"summary": {"findings_analyzed": len(enriched), "correlation_groups": len(correlated),
                         "candidate_attack_paths": len(paths),
                         "critical_or_high": sum(item["severity"] in {"CRITICAL", "HIGH"} for item in enriched)},
-            "findings": enriched, "correlations": correlated, "attack_paths": paths}
+            "findings": enriched, "correlations": correlated, "attack_paths": paths,
+            "assets": assets}
