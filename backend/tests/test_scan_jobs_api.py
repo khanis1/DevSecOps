@@ -9,7 +9,7 @@ from app.scanners import ScanResult
 def test_repository_scan_is_queued_and_persisted(tmp_path, configured_settings, monkeypatch):
     monkeypatch.setattr(storage, "DB_PATH", configured_settings.DB_PATH)
     monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.setattr(main, "submit_job", lambda fn, *args: (fn(*args), "test-task")[1])
+    monkeypatch.setattr(main, "submit_job", lambda fn, *args: "test-task")
     monkeypatch.delenv("API_ACCESS_TOKEN", raising=False)
     workspace = tmp_path / "workspace"
     project = workspace / "demo"
@@ -28,6 +28,7 @@ def test_repository_scan_is_queued_and_persisted(tmp_path, configured_settings, 
         )
         assert response.status_code == 202
         job_id = response.json()["job_id"]
+        main._execute_repository_job(job_id, {"repository_path": str(project), "scanners": ["semgrep"]})
 
         result = None
         for _ in range(100):
