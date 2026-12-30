@@ -59,3 +59,37 @@ def test_gitlab_api_client_rejects_path_traversal(configured_settings):
     })
     with pytest.raises(ValueError, match="Invalid GitLab API endpoint"):
         configured_settings.gitlab_api_request("GET", "/api/v4/../user")
+
+
+def test_legacy_settings_migrate_only_to_default_tenant(configured_settings, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import db
+
+    configured_settings.update_settings({
+        "gitlab_url": "https://gitlab.example.com",
+        "gitlab_token": "glpat-legacy-secret",
+        "git_allowed_hosts": ["gitlab.example.com"],
+    })
+    with sqlite3.connect(configured_settings.DB_PATH) as legacy_db:
+        legacy_payload = legacy_db.execute("SELECT payload FROM app_settings WHERE id=1").fetchone()[0]
+
+    database_url = "sqlite:///" + str(configured_settings.DB_PATH)
+    engine = create_engine(database_url, connect_args={"check_same_thread": False})
+    db.Base.metadata.create_all(engine)
+    monkeypatch.setattr(db, "SessionLocal", sessionmaker(bind=engine, expire_on_commit=False))
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("DEFAULT_TENANT_ID", "default")
+
+    token = db.set_tenant("default")
+    try:
+        migrated = settings._read_encrypted_payload()
+        assert migrated == legacy_payload
+    finally:
+        db.reset_tenant(token)
+
+    token = db.set_tenant("tenant-other")
+    try:
+        assert settings._read_encrypted_payload() is None
+    finally:
+        db.reset_tenant(token)
