@@ -19,9 +19,13 @@ def main():
             cur.execute("SELECT set_config('sentinel.tenant_id', 'rls-tenant-b', true)")
             cur.execute("SELECT count(*) FROM assets WHERE identifier='rls-smoke-repository'")
             assert cur.fetchone()[0] == 0, "RLS exposed tenant-a asset to tenant-b"
+            cur.execute("SELECT count(*) FROM tenant_integration_settings WHERE tenant_id='rls-tenant-a'")
+            assert cur.fetchone()[0] == 0, "RLS exposed tenant-a integration settings to tenant-b"
             cur.execute("SELECT set_config('sentinel.tenant_id', 'rls-tenant-a', true)")
             cur.execute("SELECT count(*) FROM assets WHERE identifier='rls-smoke-repository'")
             assert cur.fetchone()[0] == 1, "RLS hid tenant-a asset from its owner"
+            cur.execute("INSERT INTO tenant_integration_settings (tenant_id, payload, updated_at) "
+                        "VALUES ('rls-tenant-a', %s, now())", (b"encrypted-tenant-a-settings",))
             cur.execute("DELETE FROM assets WHERE identifier='rls-smoke-repository'")
         conn.commit()
 
