@@ -387,8 +387,11 @@ def finding_intelligence(limit: int = 5000):
     """Return tenant-scoped cross-scanner correlation, risk scores and attack paths."""
     if limit < 1 or limit > 5000:
         raise HTTPException(status_code=400, detail="limit must be between 1 and 5000.")
-    result = build_finding_intelligence(list_assets(2000), list_normalized_findings(limit))
-    states = persist_finding_correlations(result["correlations"])
+    normalized = list_normalized_findings(limit)
+    result = build_finding_intelligence(list_assets(2000), normalized)
+    states = persist_finding_correlations(
+        result["correlations"], mark_missing_inactive=len(normalized) < limit
+    )
     for group in result["correlations"]:
         group.update(states.get(group["correlation_id"], {}))
     return result
@@ -398,6 +401,10 @@ def finding_intelligence(limit: int = 5000):
 def triage_finding_correlation(correlation_id: str, request: CorrelationStateRequest):
     if not re.fullmatch(r"[a-f0-9]{20}", correlation_id):
         raise HTTPException(status_code=400, detail="Invalid correlation identifier.")
+    if request.status in {"false_positive", "accepted_risk"} and not (request.note or "").strip():
+        raise HTTPException(status_code=400, detail="A documented analyst note is required for this decision.")
+    if request.status == "accepted_risk" and not (request.assignee or "").strip():
+        raise HTTPException(status_code=400, detail="Accepted risk requires a named owner.")
     result = update_finding_correlation(
         correlation_id, request.status, request.assignee, request.note
     )
