@@ -1,11 +1,37 @@
 services:
-  api:
-    build:
-      context: ./backend
+  postgres:
+    image: postgres:16-alpine
     environment:
+      POSTGRES_DB: sentinel
+      POSTGRES_USER: sentinel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sentinel -d sentinel"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  api:
+    build: {context: ./backend}
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://sentinel:${POSTGRES_PASSWORD}@postgres:5432/sentinel
+      REDIS_URL: redis://redis:6379/0
       SCAN_WORKSPACE: /workspace
       GIT_ALLOWED_HOSTS: ${GIT_ALLOWED_HOSTS:-github.com,gitlab.com,bitbucket.org}
-      DATABASE_PATH: /data/devsecops.db
       CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
       DAST_ALLOWED_HOSTS: ${DAST_ALLOWED_HOSTS:-}
       DAST_ACTIVE_ENABLED: ${DAST_ACTIVE_ENABLED:-false}
@@ -13,34 +39,59 @@ services:
       ZAP_API_KEY: ${ZAP_API_KEY:?Set ZAP_API_KEY in .env}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?Generate SETTINGS_ENCRYPTION_KEY before startup}
-      API_ACCESS_TOKEN: ${API_ACCESS_TOKEN:?Set a random API_ACCESS_TOKEN of 32+ characters in .env}
+      API_ACCESS_TOKEN: ${API_ACCESS_TOKEN:-}
+      TENANT_API_TOKENS: ${TENANT_API_TOKENS:-}
+      DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-default}
       APP_ENV: ${APP_ENV:-development}
       SEMGREP_CONFIGS: ${SEMGREP_CONFIGS:-p/default}
-      SCAN_WORKERS: ${SCAN_WORKERS:-2}
-      SCAN_QUEUE_SIZE: ${SCAN_QUEUE_SIZE:-8}
     volumes:
       - ./workspace:/workspace:ro
       - sentinel-data:/data
-    ports:
-      - "127.0.0.1:8000:8000"
+    ports: ["127.0.0.1:8000:8000"]
     depends_on:
-      - zap
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      zap: {condition: service_started}
+    restart: unless-stopped
+  worker:
+    build: {context: ./backend}
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "--loglevel=INFO", "--queues=repository,dast", "--concurrency=${SCAN_WORKERS:-2}"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://sentinel:${POSTGRES_PASSWORD}@postgres:5432/sentinel
+      REDIS_URL: redis://redis:6379/0
+      SCAN_WORKSPACE: /workspace
+      GIT_ALLOWED_HOSTS: ${GIT_ALLOWED_HOSTS:-github.com,gitlab.com,bitbucket.org}
+      DAST_ALLOWED_HOSTS: ${DAST_ALLOWED_HOSTS:-}
+      DAST_ACTIVE_ENABLED: ${DAST_ACTIVE_ENABLED:-false}
+      ZAP_API_URL: http://zap:8080
+      ZAP_API_KEY: ${ZAP_API_KEY:?Set ZAP_API_KEY in .env}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?Generate SETTINGS_ENCRYPTION_KEY before startup}
+      API_ACCESS_TOKEN: ${API_ACCESS_TOKEN:-}
+      TENANT_API_TOKENS: ${TENANT_API_TOKENS:-}
+      DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-default}
+      APP_ENV: ${APP_ENV:-development}
+      SEMGREP_CONFIGS: ${SEMGREP_CONFIGS:-p/default}
+    volumes:
+      - ./workspace:/workspace:ro
+      - sentinel-data:/data
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
     restart: unless-stopped
   zap:
     image: ghcr.io/zaproxy/zaproxy:stable
     command: ["zap.sh", "-daemon", "-host", "0.0.0.0", "-port", "8080", "-config", "api.key=${ZAP_API_KEY:?Set ZAP_API_KEY in .env}", "-config", "api.addrs.addr.name=.*", "-config", "api.addrs.addr.regex=true"]
-    expose:
-      - "8080"
+    expose: ["8080"]
     restart: unless-stopped
-  dashboard:
+  frontend:
     build:
       context: ./frontend
-      args:
-        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
-    ports:
-      - "127.0.0.1:5173:80"
-    depends_on:
-      - api
+      args: {VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}}
+    ports: ["127.0.0.1:5173:80"]
+    depends_on: [api]
     restart: unless-stopped
 volumes:
+  postgres-data:
+  redis-data:
   sentinel-data:
