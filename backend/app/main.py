@@ -128,7 +128,9 @@ class FindingStateRequest(BaseModel):
 @app.on_event("startup")
 def startup():
     initialize()
-    recover_interrupted_jobs()
+    # Do not mark every running job failed on API startup: another API replica
+    # or a Celery worker may still be processing it. Celery late acknowledgements
+    # and worker-lost redelivery own recovery of in-flight tasks.
 
 @app.get("/health")
 def health():
