@@ -9,6 +9,7 @@ from app.scanners import ScanResult
 def test_repository_scan_is_queued_and_persisted(tmp_path, configured_settings, monkeypatch):
     monkeypatch.setattr(storage, "DB_PATH", configured_settings.DB_PATH)
     monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setattr(main, "submit_job", lambda fn, *args: (fn(*args) is None))
     monkeypatch.delenv("API_ACCESS_TOKEN", raising=False)
     workspace = tmp_path / "workspace"
     project = workspace / "demo"
