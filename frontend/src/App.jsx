@@ -130,6 +130,7 @@ function App(){
     <div className="risk-asset-controls"><label>Environment<select value={asset.environment||"development"} onChange={e=>updateAssetMetadata(asset,{environment:e.target.value})}><option value="development">Development</option><option value="test">Test</option><option value="staging">Staging</option><option value="production">Production</option></select></label>
      <label className="toggle-row"><input type="checkbox" checked={!!asset.tags?.internet_facing} onChange={e=>updateAssetMetadata(asset,{tags:{internet_facing:e.target.checked}})}/> Internet-facing</label>
      <label className="toggle-row"><input type="checkbox" checked={!!asset.tags?.critical_service} onChange={e=>updateAssetMetadata(asset,{tags:{critical_service:e.target.checked}})}/> Critical service</label>
+     <label className="toggle-row"><input type="checkbox" checked={!!asset.tags?.contains_sensitive_data} onChange={e=>updateAssetMetadata(asset,{tags:{contains_sensitive_data:e.target.checked}})}/> Sensitive data</label>
      <label>Owner team<input value={asset.owner_team||""} placeholder="e.g. Platform Security" onChange={e=>setIntelligence(current=>({...current,assets:current.assets.map(item=>item.id===asset.id?{...item,owner_team:e.target.value}:item)}))} onBlur={e=>updateAssetMetadata(asset,{owner_team:e.target.value})}/></label>
     </div>
    </article>):<div className="compact-empty">Assets appear here after a repository or DAST scan has been ingested.</div>}
