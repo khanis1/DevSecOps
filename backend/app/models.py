@@ -27,6 +27,7 @@ class ScanJob(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
     scan_id: Mapped[int | None] = mapped_column(ForeignKey("scans.id"))
     error: Mapped[str | None] = mapped_column(Text)
+    task_id: Mapped[str | None] = mapped_column(String(128), unique=True)
 class Asset(Base):
     __tablename__ = "assets"
     __table_args__ = (UniqueConstraint("tenant_id", "type", "identifier", name="uq_asset_tenant_identifier"),)
