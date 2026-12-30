@@ -64,7 +64,7 @@ def test_gitlab_api_client_rejects_path_traversal(configured_settings):
 def test_legacy_settings_migrate_only_to_default_tenant(configured_settings, monkeypatch):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
-    from app import db
+    from app import db, models
 
     configured_settings.update_settings({
         "gitlab_url": "https://gitlab.example.com",
