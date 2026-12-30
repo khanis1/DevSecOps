@@ -22,6 +22,7 @@ def main():
     source.row_factory = sqlite3.Row
     engine = create_engine(TARGET, pool_pre_ping=True)
     with engine.begin() as dest:
+        dest.execute(text("SELECT set_config('sentinel.tenant_id', :tenant, true)"), {"tenant": TENANT})
         for row in source.execute("SELECT * FROM scans ORDER BY id"):
             dest.execute(text("""
                 INSERT INTO scans(id, tenant_id, project, revision, created_at, status, results)
