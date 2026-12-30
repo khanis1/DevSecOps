@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 from .db import Base, current_tenant
 from .models import Scan, ScanJob, FindingState
@@ -21,7 +21,22 @@ def _session_factory():
         if url.startswith("sqlite"):
             options["connect_args"] = {"check_same_thread": False}
         engine = create_engine(url, **options)
-        _engine_cache[url] = (engine, sessionmaker(bind=engine, autoflush=False, expire_on_commit=False))
+        factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+        # Storage deliberately owns its engine/session factory instead of using
+        # db.SessionLocal. Apply tenant context to EVERY transaction created by
+        # this factory, including the new transaction SQLAlchemy opens for
+        # Session.refresh() after a commit. Setting it only on the first
+        # connection transaction leaves subsequent reads hidden by PostgreSQL RLS.
+        @event.listens_for(factory, "after_begin")
+        def _set_storage_tenant(session, transaction, connection):
+            if connection.dialect.name == "postgresql":
+                connection.exec_driver_sql(
+                    "SELECT set_config('sentinel.tenant_id', %s, true)",
+                    (current_tenant(),),
+                )
+
+        _engine_cache[url] = (engine, factory)
     return _engine_cache[url]
 
 
@@ -35,12 +50,7 @@ def initialize():
 
 def _new_session():
     _, factory = _session_factory()
-    db = factory()
-    if db.bind.dialect.name == "postgresql":
-        db.connection().exec_driver_sql(
-            "SELECT set_config('sentinel.tenant_id', %s, true)", (current_tenant(),)
-        )
-    return db
+    return factory()
 
 
 def save_scan(project: str, revision: str, status: str, results: list[dict]) -> int:
