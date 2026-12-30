@@ -60,6 +60,12 @@ def _score(finding: dict, asset: dict) -> tuple[int, list[str]]:
     if public:
         score += 12
         factors.append("internet-facing asset")
+    if tags.get("critical_service"):
+        score += 10
+        factors.append("business-critical service")
+    if tags.get("contains_sensitive_data"):
+        score += 10
+        factors.append("sensitive-data asset")
     environment = str(asset.get("environment") or "").lower()
     if environment in {"production", "prod"}:
         score += 8
