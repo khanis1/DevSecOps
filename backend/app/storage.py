@@ -91,6 +91,8 @@ def update_job(job_id: int, status: str, scan_id: int | None = None, error: str 
         row.updated_at = datetime.now(timezone.utc)
         if scan_id is not None: row.scan_id = scan_id
         row.error = error
+        if task_id is not None:
+            row.task_id = task_id
         db.commit()
 
 
