@@ -1,140 +1,272 @@
-"""Detailed multi-section PDF security assessment report."""
+"""PDF security report: dashboard first, then one section per distinct issue."""
 from __future__ import annotations
-from io import BytesIO
-from xml.sax.saxutils import escape
+
 from collections import Counter
+from datetime import datetime
+from io import BytesIO
+from xml.sax.saxutils import escape, quoteattr
+
+from reportlab.graphics.shapes import Drawing, Rect, String
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, KeepTogether
+from reportlab.platypus import (CondPageBreak, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate,
+                                Spacer, Table, TableStyle)
 
-def _p(text, style):
-    return Paragraph(text, style)
+from .remediation import guidance_for
 
-def _finding_block(f, styles):
-    title = f"{f.get('severity','INFO')} · {f.get('title','Finding')}"
-    location = f.get("file_path") or f.get("url") or "Location unavailable"
-    detail = (
-        f"<b>Engine:</b> {escape(str(f.get('scanner','—')))} &nbsp; "
-        f"<b>Category:</b> {escape(str(f.get('category','—')))}<br/>"
-        f"<b>Location:</b> {escape(str(location))}"
-        f"{(' · line '+str(f.get('line'))) if f.get('line') else ''}<br/>"
-        f"<b>Rule / CVE:</b> {escape(str(f.get('rule_id') or f.get('cve') or '—'))}<br/>"
-        f"<b>Package:</b> {escape(str(f.get('package') or '—'))} &nbsp; "
-        f"<b>Installed:</b> {escape(str(f.get('installed_version') or '—'))} &nbsp; "
-        f"<b>Fixed:</b> {escape(str(f.get('fixed_version') or '—'))}<br/>"
-        f"{escape(str(f.get('description',''))[:1800])}"
-    )
-    return KeepTogether([Paragraph(escape(title), styles["FindingTitle"]),
-                         Paragraph(detail, styles["BodySmall"]), Spacer(1, 3*mm)])
+SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+INK, MUTED, LINE, SOFT = (colors.HexColor(c) for c in ("#14233b", "#5b6575", "#dde1e8", "#f5f6f8"))
+ACCENT = colors.HexColor("#1f3a5f")  # corporate navy
+TONE = {s: colors.HexColor(c) for s, c in zip(SEVERITIES, ("#7a1f2b", "#a63d40", "#8a7440", "#44688f", "#7d8594"))}
+TARGET = {"CRITICAL": "24 hours", "HIGH": "7 days", "MEDIUM": "30 days", "LOW": "90 days", "INFO": "Review"}
+RISK = {"CRITICAL": "Critical risk", "HIGH": "High risk", "MEDIUM": "Medium risk", "LOW": "Low risk", "INFO": "Informational only"}
+WIDTH = A4[0] - 32 * mm - 12  # the page frame adds 6 pt padding on each side
+EXAMPLES, APPENDIX_LIMIT, DETAIL_LIMIT = 5, 50, 40
 
-def build_security_report(project: str, revision: str, scan_results: list[dict]) -> bytes:
-    findings = [f for r in scan_results for f in r.get("findings", [])]
-    by_severity = Counter(f.get("severity","INFO") for f in findings)
-    by_category = Counter(f.get("category","OTHER") for f in findings)
-    by_engine = Counter(f.get("scanner","unknown") for f in findings)
-    buf = BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, rightMargin=18*mm, leftMargin=18*mm,
-                            topMargin=18*mm, bottomMargin=19*mm,
-                            title="DevSecOps Security Assessment")
-    styles = getSampleStyleSheet()
-    styles.add(ParagraphStyle(name="Cover", parent=styles["Title"], fontSize=25, leading=31,
-                              textColor=colors.HexColor("#14213d"), alignment=TA_CENTER, spaceAfter=14))
-    styles.add(ParagraphStyle(name="Sub", parent=styles["Normal"], fontSize=10, leading=15,
-                              textColor=colors.HexColor("#53627a"), alignment=TA_CENTER))
-    styles.add(ParagraphStyle(name="Section", parent=styles["Heading1"], fontSize=17,
-                              textColor=colors.HexColor("#14213d"), spaceAfter=12))
-    styles.add(ParagraphStyle(name="BodySmall", parent=styles["BodyText"], fontSize=9, leading=14, spaceAfter=8))
-    styles.add(ParagraphStyle(name="FindingTitle", parent=styles["Heading3"], fontSize=10, leading=13,
-                              textColor=colors.HexColor("#24395c"), spaceAfter=4))
-    story = [Spacer(1,38*mm), Paragraph("SECURITY ASSESSMENT",styles["Cover"]),
-        Paragraph("Application Security · Software Supply Chain · Dynamic Testing · Code Quality",styles["Sub"]),
-        Spacer(1,24*mm), Paragraph(f"<b>Project:</b> {escape(project)}",styles["Sub"]),
-        Paragraph(f"<b>Revision:</b> {escape(revision or 'Not provided')}",styles["Sub"]),
-        Paragraph(f"<b>Findings:</b> {len(findings)}",styles["Sub"]),
-        Paragraph(f"<b>Scanner jobs:</b> {len(scan_results)}",styles["Sub"]),
-        Spacer(1,45*mm), Paragraph("CONFIDENTIAL · TECHNICAL SECURITY REPORT",styles["Sub"]), PageBreak()]
+BODY = ParagraphStyle("body", fontName="Helvetica", fontSize=9.5, leading=14, textColor=INK, spaceAfter=4)
+SMALL = ParagraphStyle("small", parent=BODY, fontSize=8, leading=11, spaceAfter=0)
+NOTE = ParagraphStyle("note", parent=SMALL, textColor=MUTED)
+TITLE = ParagraphStyle("title", parent=BODY, fontName="Helvetica-Bold", fontSize=22, leading=27, spaceAfter=2)
+H1 = ParagraphStyle("h1", parent=BODY, fontName="Helvetica-Bold", fontSize=15, leading=19, spaceAfter=8)
+H2 = ParagraphStyle("h2", parent=BODY, fontName="Helvetica-Bold", fontSize=11.5, leading=15, spaceAfter=3, spaceBefore=4)
+HEAD = ParagraphStyle("head", parent=SMALL, fontName="Helvetica-Bold", textColor=colors.white)
 
-    # 01 Executive summary
-    story += [Paragraph("01 · Executive summary",styles["Section"]),
-        Paragraph("This assessment consolidates evidence produced by the configured security engines. It is intended to support engineering triage, remediation planning, and risk governance. A scanner finding is an indicator requiring validation; it is not automatically proof of exploitability.",styles["BodySmall"]),
-        Paragraph(f"The assessment returned <b>{len(findings)}</b> normalized findings across <b>{len(scan_results)}</b> scanner jobs. "
-                  f"Critical: <b>{by_severity['CRITICAL']}</b>; High: <b>{by_severity['HIGH']}</b>; "
-                  f"Medium: <b>{by_severity['MEDIUM']}</b>; Low: <b>{by_severity['LOW']}</b>; "
-                  f"Informational: <b>{by_severity['INFO']}</b>.",styles["BodySmall"]),
-        Paragraph("Recommended executive action: validate all critical and high issues first, identify internet-facing exposure and reachable vulnerable dependencies, rotate any confirmed exposed credentials, and require a successful retest before closure.",styles["BodySmall"]), PageBreak()]
 
-    # 02 Scope
-    story += [Paragraph("02 · Scope, assets and assumptions",styles["Section"]),
-        Paragraph(f"<b>Project identifier:</b> {escape(project)}<br/><b>Source revision:</b> {escape(revision or 'Not supplied')}<br/><b>Evidence sources:</b> {escape(', '.join(by_engine.keys()) or 'None')}",styles["BodySmall"]),
-        Paragraph("Repository scanning evaluates the files available to the scanner worker at execution time. It does not automatically prove that the deployed artifact was built from the same revision. Dynamic testing evaluates only the explicitly supplied and allowlisted target URL.",styles["BodySmall"]),
-        Paragraph("The assessment excludes assets, branches, environments, credentials, and dependencies that were not supplied or accessible. Coverage gaps must remain visible as gaps; they must never be interpreted as zero risk.",styles["BodySmall"]), PageBreak()]
+def _text(value) -> str:
+    return escape(str(value))
 
-    # 03 Coverage
-    story += [Paragraph("03 · Scanner coverage and execution",styles["Section"])]
-    rows=[["Scanner","Status","Findings","Duration"]]
-    for r in scan_results:
-        rows.append([r.get("scanner","—"),r.get("status","—"),str(len(r.get("findings",[]))),f"{r.get('duration_seconds',0):.1f}s"])
-    t=Table(rows,colWidths=[43*mm,35*mm,28*mm,30*mm],repeatRows=1)
-    t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#182b4a")),("TEXTCOLOR",(0,0),(-1,0),colors.white),
-        ("GRID",(0,0),(-1,-1),.4,colors.HexColor("#ccd4df")),("PADDING",(0,0),(-1,-1),7),("FONTSIZE",(0,0),(-1,-1),8)]))
-    story += [t,Spacer(1,8*mm),Paragraph("A job marked failed or unsupported is a coverage failure, not a clean result. Confirm the tool version, ruleset, target scope, and exit status before relying on a scan for a release decision.",styles["BodySmall"]),PageBreak()]
 
-    # 04 Risk distribution
-    story += [Paragraph("04 · Risk distribution and prioritization",styles["Section"])]
-    sevrows=[["Severity","Count","Suggested response"]]
-    sevrows += [[level,str(by_severity[level]),action] for level,action in [
-        ("CRITICAL","Immediate validation; contain active exposure and assign an emergency owner."),
-        ("HIGH","Prioritize remediation in the current sprint or release gate."),
-        ("MEDIUM","Plan remediation based on reachability, exposure and business impact."),
-        ("LOW","Address through normal engineering hygiene and backlog management."),
-        ("INFO","Review context and retain only where it adds operational value.")]]
-    t=Table(sevrows,colWidths=[30*mm,18*mm,90*mm],repeatRows=1)
-    t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#182b4a")),("TEXTCOLOR",(0,0),(-1,0),colors.white),
-        ("GRID",(0,0),(-1,-1),.4,colors.HexColor("#ccd4df")),("PADDING",(0,0),(-1,-1),7),("FONTSIZE",(0,0),(-1,-1),8)]))
-    story += [t,Spacer(1,8*mm),Paragraph("Severity is an upstream scanner attribute. Final risk acceptance should also account for exploitability, asset criticality, internet exposure, data sensitivity, compensating controls, and remediation feasibility.",styles["BodySmall"]),PageBreak()]
+def _severity(finding: dict) -> str:
+    value = str(finding.get("severity") or "INFO").upper()
+    return value if value in SEVERITIES else "INFO"
 
-    groups=[
-      ("05 · Critical and high findings",[f for f in findings if f.get("severity") in ("CRITICAL","HIGH")],"Validate exploitability, affected runtime paths, public exposure and available fixes. Treat exposed credentials as compromised until rotated and verified."),
-      ("06 · Medium findings",[f for f in findings if f.get("severity")=="MEDIUM"],"Prioritize by reachability, attack preconditions, privileges required, affected assets and whether a safe upstream fix is available."),
-      ("07 · Low and informational findings",[f for f in findings if f.get("severity") in ("LOW","INFO")],"Use these results to improve secure defaults, maintainability and defense-in-depth. Avoid treating informational output as confirmed vulnerabilities."),
-      ("08 · Static application security testing",[f for f in findings if f.get("category")=="SAST"],"Review source and data flow at the reported location. Confirm attacker-controlled input, trust boundaries, validation, encoding, authorization and sink behavior."),
-      ("09 · Software composition analysis",[f for f in findings if f.get("category")=="SCA"],"Confirm direct or transitive dependency, installed version, lockfile and runtime reachability. Prefer patched versions and review breaking changes before upgrade."),
-      ("10 · Dynamic application security testing",[f for f in findings if f.get("category")=="DAST"],"Validate each alert against the tested environment. Passive baseline scans do not cover all active attack classes or authenticated application workflows."),
-      ("11 · Code quality and maintainability",[f for f in findings if f.get("category")=="CODE_QUALITY"],"Use complexity and lint findings to guide refactoring, tests and code ownership. Quality metrics are engineering signals, not direct vulnerability evidence."),
-    ]
-    for heading, items, guidance in groups:
-        story.append(Paragraph(heading,styles["Section"]))
-        story.append(Paragraph(guidance,styles["BodySmall"]))
-        if items:
-            for f in items[:80]: story.append(_finding_block(f,styles))
-            if len(items)>80: story.append(Paragraph(f"{len(items)-80} additional findings are available in the machine-readable scan output.",styles["BodySmall"]))
+
+def _location(finding: dict) -> str:
+    value = finding.get("url") or finding.get("file_path") or "Location not reported"
+    return f"{value}:{finding['line']}" if finding.get("line") and not finding.get("url") else str(value)
+
+
+def _link(value: str, limit: int = 105) -> str:
+    label = value if len(value) <= limit else value[: limit - 1] + "…"
+    if value.startswith(("http://", "https://")):
+        return f'<a href={quoteattr(value)} color="#2c5282">{_text(label)}</a>'
+    return _text(label)
+
+
+def group_findings(findings: list[dict]) -> list[dict]:
+    """One issue per distinct problem, worst and most widespread first."""
+    groups: dict[tuple, list[dict]] = {}
+    for f in findings:
+        category = f.get("category") or "OTHER"
+        if category == "SCA" and f.get("package"):
+            key = (category, f["package"], f.get("installed_version"))
+        elif category == "DAST":
+            key = (category, f.get("rule_id"), f.get("title"))
         else:
-            story.append(Paragraph("No findings were returned for this section by the completed scanners. This is not proof of absence; consult the coverage and scanner execution sections for failed or unsupported jobs.",styles["BodySmall"]))
-        story.append(PageBreak())
+            key = (category, f.get("scanner"), f.get("rule_id") or f.get("title"))
+        groups.setdefault(key, []).append(f)
 
-    # 12 Remediation roadmap
-    story += [Paragraph("12 · Remediation roadmap and governance",styles["Section"]),
-        Paragraph("<b>Contain:</b> rotate confirmed exposed secrets, revoke tokens, and restrict vulnerable public entry points where required.<br/><b>Correct:</b> apply secure code changes, patched dependencies, hardened configuration, or server-side controls.<br/><b>Verify:</b> rerun the same scanner and confirm the original fingerprint is resolved; add regression tests for exploitable defects.<br/><b>Govern:</b> assign an accountable owner, due date, risk acceptance approver, and evidence link.",styles["BodySmall"]),
-        Paragraph("Recommended release gate: block release for confirmed critical issues and policy-defined high-risk conditions. Exceptions should be time-bound, documented, approved by the risk owner, and monitored.",styles["BodySmall"]),PageBreak()]
+    issues = []
+    for key, items in groups.items():
+        worst = min(items, key=lambda f: SEVERITIES.index(_severity(f)))
+        owner, why, steps = guidance_for(worst)
+        title = worst.get("title") or "Finding"
+        if key[0] == "SCA" and worst.get("package"):
+            title = f"Vulnerable dependency: {worst['package']} {worst.get('installed_version') or ''}".strip()
+        references = [r.strip() for f in items for r in (f.get("references") or []) if r]
+        issues.append({
+            "title": title, "severity": _severity(worst), "count": len(items),
+            "locations": list(dict.fromkeys(_location(f) for f in items)),
+            "owner": owner, "why": why, "steps": steps,
+            "description": str(worst.get("description") or ""),
+            "reference": references[0].split()[0] if references and references[0].split() else "",
+            "cves": list(dict.fromkeys(str(f["cve"]) for f in items if f.get("cve")))[:8],
+        })
+    issues.sort(key=lambda i: (SEVERITIES.index(i["severity"]), -len(i["locations"]), i["title"]))
+    for number, issue in enumerate(issues, 1):
+        issue["id"] = f"SEC-{number:02d}"
+    return issues
 
-    # 13 Limitations
-    story += [Paragraph("13 · Limitations, confidence and coverage gaps",styles["Section"]),
-        Paragraph("Detection quality depends on scanner versions, rulesets, language support, repository completeness, dependency metadata, build context, target availability, authentication coverage, and configuration. Static analysis can report false positives and miss runtime behavior. Dynamic testing cannot inspect every code path and may miss authenticated or asynchronous flows.",styles["BodySmall"]),
-        Paragraph("A successful scan is not a certification, penetration test, compliance attestation, or guarantee that the application is secure. A failed, skipped, timed-out, or unsupported scanner must be recorded as a gap and addressed before a coverage claim is made.",styles["BodySmall"]),PageBreak()]
 
-    # 14 Evidence appendix
-    story += [Paragraph("14 · Evidence appendix and references",styles["Section"]),
-        Paragraph("Normalized records retain scanner name, category, severity, rule identifier, file or URL location, line number, package metadata, and remediation references when provided by the upstream tool. Raw secret material is deliberately excluded from platform persistence and reporting.",styles["BodySmall"]),
-        Paragraph("Use the scanner-native JSON/SARIF output for full rule metadata, code flows, package paths, and upstream references. Preserve the original scan artifacts alongside this PDF for audit and reproducibility.",styles["BodySmall"]),
-        Paragraph("Assessment generated by Sentinel DevSecOps. Report conclusions must be reviewed by qualified application-security personnel before operational or compliance decisions.",styles["BodySmall"])]
+def _table(rows, widths, header=True, extra=()):
+    table = Table(rows, colWidths=widths, repeatRows=1 if header else 0)
+    style = [("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, -1), .5, LINE),
+             ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+             ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6)]
+    if header:
+        style.append(("BACKGROUND", (0, 0), (-1, 0), ACCENT))
+    table.setStyle(TableStyle(style + list(extra)))
+    return table
+
+
+def _badge(severity: str) -> Paragraph:
+    return Paragraph(f'<font color="{TONE[severity].hexval().replace("0x", "#")}"><b>{severity}</b></font>', SMALL)
+
+
+def _kpis(cards) -> Table:
+    gap = 3 * mm
+    width = (WIDTH - gap * (len(cards) - 1)) / len(cards)
+    drawing = Drawing(WIDTH, 25 * mm)
+    for index, (label, value, note, tone) in enumerate(cards):
+        x = index * (width + gap)
+        drawing.add(Rect(x, 0, width, 25 * mm, rx=6, ry=6, fillColor=SOFT, strokeColor=None))
+        drawing.add(Rect(x, 0, 2.5, 25 * mm, fillColor=tone, strokeColor=None))
+        drawing.add(String(x + 9, 18 * mm, label.upper(), fontName="Helvetica-Bold", fontSize=6.8, fillColor=MUTED))
+        drawing.add(String(x + 9, 8.5 * mm, f"{value:,}", fontName="Helvetica-Bold", fontSize=21, fillColor=tone))
+        drawing.add(String(x + 9, 3.5 * mm, note, fontName="Helvetica", fontSize=6.8, fillColor=MUTED))
+    return drawing
+
+
+def _bars(rows) -> Drawing:
+    """Horizontal bar chart from (label, value, colour) rows."""
+    step = 7 * mm
+    drawing = Drawing(WIDTH, step * len(rows))
+    top = max((value for _, value, _ in rows), default=0) or 1
+    track = WIDTH - 52 * mm
+    for index, (label, value, tone) in enumerate(rows):
+        y = step * (len(rows) - index - 1) + 2 * mm
+        drawing.add(String(0, y + 1, label, fontName="Helvetica", fontSize=8.5, fillColor=INK))
+        drawing.add(Rect(34 * mm, y, track, 3.2 * mm, rx=3, ry=3, fillColor=SOFT, strokeColor=None))
+        if value:
+            drawing.add(Rect(34 * mm, y, max(2, track * value / top), 3.2 * mm, rx=2, ry=2, fillColor=tone, strokeColor=None))
+        drawing.add(String(WIDTH, y + 1, f"{value:,}", fontName="Helvetica-Bold", fontSize=8.5, fillColor=INK, textAnchor="end"))
+    return drawing
+
+
+def _dashboard(project, revision, scan_results, findings, issues, created, notice):
+    by_severity = Counter(_severity(f) for f in findings)
+    worst = next((s for s in SEVERITIES if by_severity[s]), None)
+    locations = len({_location(f) for f in findings})
+    urgent = sum(1 for i in issues if i["severity"] in ("CRITICAL", "HIGH"))
+    incomplete = [r for r in scan_results if r.get("status") != "completed"]
+    rating = RISK[worst] if worst else "No findings reported"
+    if not worst and incomplete:
+        rating = "Result incomplete"
+
+    story = [Paragraph("Security Assessment Report", TITLE),
+             Paragraph(f"<b>{_text(project)}</b>", BODY),
+             Paragraph(f"Scan date: {created} &nbsp;·&nbsp; Revision: {_text(revision or 'not provided')} "
+                       f"&nbsp;·&nbsp; Confidential", NOTE), Spacer(1, 4 * mm)]
+    if notice:
+        story.append(_table([[Paragraph(f"<b>{_text(notice)}</b>", BODY)]], [WIDTH], header=False,
+                            extra=[("BACKGROUND", (0, 0), (-1, -1), SOFT)]))
+        story.append(Spacer(1, 3 * mm))
+    tone = TONE[worst] if worst else MUTED
+    banner = Paragraph(f'<font color="{tone.hexval().replace("0x", "#")}" size="13"><b>Overall rating: {rating}</b></font><br/>'
+                       f'<font>{urgent} issue(s) need action first. '
+                       f'{len(issues)} distinct issue(s) explain all {len(findings):,} results.</font>', BODY)
+    story += [_table([[banner]], [WIDTH], header=False, extra=[("BACKGROUND", (0, 0), (-1, -1), SOFT),
+                                                           ("LINEBEFORE", (0, 0), (0, -1), 4, tone)]),
+              Spacer(1, 4 * mm),
+              _kpis([("Distinct issues", len(issues), "problems to fix", ACCENT),
+                     ("Fix first", urgent, "critical + high issues", TONE["HIGH"]),
+                     ("Total results", len(findings), "all scanner alerts", ACCENT),
+                     ("Locations", locations, "pages or files", ACCENT)]),
+              Spacer(1, 5 * mm), Paragraph("Results by severity", H2),
+              _bars([(s.title(), by_severity[s], TONE[s]) for s in SEVERITIES])]
+    owners = Counter(i["owner"] for i in issues)
+    if owners:
+        story += [Spacer(1, 3 * mm), Paragraph("Issues by responsible team (suggested)", H2),
+                  _bars([(name, count, ACCENT) for name, count in owners.most_common()])]
+    rows = [[Paragraph(h, HEAD) for h in ("Scanner", "Status", "Results", "Duration")]]
+    for r in scan_results:
+        status = str(r.get("status", "unknown"))
+        rows.append([Paragraph(_text(r.get("scanner", "—")), SMALL),
+                     Paragraph(_text(status.title()) if status == "completed" else f'<font color="#b3261e"><b>{_text(status.title())}</b></font>', SMALL),
+                     Paragraph(f"{len(r.get('findings', [])):,}", SMALL),
+                     Paragraph(f"{r.get('duration_seconds') or 0:.0f} s", SMALL)])
+    story += [Spacer(1, 3 * mm), Paragraph("Scan coverage", H2),
+              _table(rows, [WIDTH * .4, WIDTH * .25, WIDTH * .18, WIDTH * .17])]
+    if incomplete:
+        story.append(Paragraph("<b>Warning:</b> at least one scanner did not finish. Some problems may be missing from this report.", BODY))
+    return story
+
+
+def _action_plan(issues):
+    story = [Paragraph("Action plan", H1),
+             Paragraph("Work from the top. Target times are suggestions; follow your own policy if it differs.", NOTE),
+             Spacer(1, 3 * mm)]
+    rows = [[Paragraph(h, HEAD) for h in ("ID", "Issue", "Severity", "Places", "Team", "Target")]]
+    for i in issues:
+        rows.append([Paragraph(f'<a href="#{i["id"]}" color="#2c5282">{i["id"]}</a>', SMALL),
+                     Paragraph(_text(i["title"]), SMALL), _badge(i["severity"]),
+                     Paragraph(f"{len(i['locations']):,}", SMALL), Paragraph(i["owner"], SMALL),
+                     Paragraph(TARGET[i["severity"]], SMALL)])
+    story.append(_table(rows, [15 * mm, WIDTH - 101 * mm, 20 * mm, 14 * mm, 33 * mm, 19 * mm]))
+    return story
+
+
+def _issue(issue):
+    head = [Paragraph(f'<a name="{issue["id"]}"/>{issue["id"]} &nbsp; {_text(issue["title"])}', H2),
+            Paragraph(f'<font color="{TONE[issue["severity"]].hexval().replace("0x", "#")}"><b>{issue["severity"]}</b></font>'
+                      f' &nbsp;·&nbsp; {len(issue["locations"]):,} place(s) &nbsp;·&nbsp; {issue["owner"]}'
+                      f' &nbsp;·&nbsp; Target: {TARGET[issue["severity"]]}', NOTE),
+            Spacer(1, 2 * mm), Paragraph(f"<b>Why it matters.</b> {_text(issue['why'])}", BODY),
+            Paragraph("<b>How to fix</b>", BODY)]
+    head += [Paragraph(f"{n}. {_text(step)}", BODY, ) for n, step in enumerate(issue["steps"], 1)]
+    story = [CondPageBreak(60 * mm), KeepTogether(head)]
+    detail = issue["description"]
+    if detail:
+        detail = detail if len(detail) <= 320 else detail[:320].rsplit(" ", 1)[0] + "…"
+        story.append(Paragraph(f"<b>Scanner note:</b> {_text(detail)}", NOTE))
+    if issue["cves"]:
+        story.append(Paragraph(f"<b>CVE:</b> {_text(', '.join(issue['cves']))}", NOTE))
+    shown = issue["locations"][:EXAMPLES]
+    story += [Spacer(1, 2 * mm), Paragraph("<b>Where (examples)</b>" if len(issue["locations"]) > len(shown) else "<b>Where</b>", SMALL)]
+    story += [Paragraph(f"• {_link(value)}", SMALL) for value in shown]
+    if len(issue["locations"]) > len(shown):
+        story.append(Paragraph(f"+ {len(issue['locations']) - len(shown):,} more, see the appendix.", NOTE))
+    if issue["reference"].startswith("http"):
+        story.append(Paragraph(f"<b>Reference:</b> {_link(issue['reference'])}", NOTE))
+    story.append(Spacer(1, 6 * mm))
+    return story
+
+
+def build_security_report(project: str, revision: str, scan_results: list[dict],
+                          created_at: str | None = None, notice: str | None = None) -> bytes:
+    findings = [f for r in scan_results for f in r.get("findings", [])]
+    issues = group_findings(findings)
+    try:
+        created = datetime.fromisoformat(created_at).strftime("%d %b %Y, %H:%M UTC") if created_at else "not recorded"
+    except ValueError:
+        created = str(created_at)
+
+    story = _dashboard(project, revision, scan_results, findings, issues, created, notice)
+    if issues:
+        story += [PageBreak()] + _action_plan(issues) + [PageBreak(), Paragraph("How to fix each issue", H1)]
+        for issue in issues[:DETAIL_LIMIT]:
+            story += _issue(issue)
+        if len(issues) > DETAIL_LIMIT:
+            story.append(Paragraph(f"Issues after {issues[DETAIL_LIMIT - 1]['id']} are listed in the action plan and appendix.", NOTE))
+        long_lists = [i for i in issues if len(i["locations"]) > EXAMPLES or issues.index(i) >= DETAIL_LIMIT]
+        if long_lists:
+            story += [PageBreak(), Paragraph("Appendix: affected places", H1)]
+            for i in long_lists:
+                story += [CondPageBreak(25 * mm), Paragraph(f"{i['id']} &nbsp; {_text(i['title'])}", H2)]
+                story += [Paragraph(f"• {_link(value)}", SMALL) for value in i["locations"][:APPENDIX_LIMIT]]
+                if len(i["locations"]) > APPENDIX_LIMIT:
+                    story.append(Paragraph(f"+ {len(i['locations']) - APPENDIX_LIMIT:,} more. The SARIF export has the full list.", NOTE))
+    story += [Spacer(1, 6 * mm), CondPageBreak(40 * mm), Paragraph("After fixing", H2),
+              Paragraph("Run the same scan again and check that each issue is gone. If a result is a false positive or an "
+                        "accepted risk, record who decided it, why, and until when.", BODY),
+              Paragraph("Limits of this report", H2),
+              Paragraph("Automated results need to be confirmed by a person. A scan can miss problems, especially pages behind a "
+                        "login. This report is not a penetration test or a proof that the application is secure.", BODY)]
+
     def footer(canvas, document):
-        canvas.saveState(); canvas.setStrokeColor(colors.HexColor("#d9e0e9"))
-        canvas.line(18*mm,14*mm,A4[0]-18*mm,14*mm); canvas.setFont("Helvetica",8)
-        canvas.setFillColor(colors.HexColor("#6b7789"))
-        canvas.drawString(18*mm,9*mm,"SENTINEL · CONFIDENTIAL SECURITY ASSESSMENT")
-        canvas.drawRightString(A4[0]-18*mm,9*mm,f"Page {document.page}"); canvas.restoreState()
-    doc.build(story,onFirstPage=footer,onLaterPages=footer)
+        canvas.saveState()
+        canvas.setFillColor(ACCENT)
+        canvas.rect(0, A4[1] - 3 * mm, A4[0], 3 * mm, stroke=0, fill=1)
+        canvas.setFont("Helvetica", 7.5)
+        canvas.setFillColor(MUTED)
+        canvas.drawString(16 * mm, 8 * mm, "Sentinel · Confidential security report")
+        canvas.drawRightString(A4[0] - 16 * mm, 8 * mm, f"Page {document.page}")
+        canvas.restoreState()
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=16 * mm, rightMargin=16 * mm, topMargin=13 * mm,
+                            bottomMargin=15 * mm, title=f"Security assessment - {project}")
+    doc.build(story, onFirstPage=footer, onLaterPages=footer)
     return buf.getvalue()

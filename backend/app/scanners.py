@@ -25,6 +25,7 @@ class Finding:
     url: str | None = None
     references: list[str] | None = None
     raw: dict[str, Any] | None = None
+    remediation: str | None = None
     def to_dict(self):
         data = asdict(self)
         data.pop("raw", None)  # raw upstream payloads can contain source snippets or secret material
@@ -389,6 +390,7 @@ def run_zap_baseline(target, active=False):
                 "owasp-zap", "DAST", item.get("alert", "Web security alert"),
                 item.get("description", ""), severity=severity, url=item.get("url"),
                 rule_id=item.get("pluginId"), references=[item.get("reference", "")],
+                remediation=(item.get("solution") or "")[:600] or None,
                 raw={"solution": item.get("solution"), "confidence": item.get("confidence")},
             ))
         return ScanResult(

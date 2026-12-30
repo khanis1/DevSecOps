@@ -453,6 +453,6 @@ def report_pdf(scan_id: int):
     item = get_scan(scan_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Scan not found.")
-    pdf = build_security_report(item["project"], item.get("revision") or "", item["results"])
+    pdf = build_security_report(item["project"], item.get("revision") or "", item["results"], item.get("created_at"))
     return Response(content=pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="security-assessment-{scan_id}.pdf"'})
