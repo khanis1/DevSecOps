@@ -516,7 +516,10 @@ def _execute_repository_job(job_id: int, payload: dict):
             update_job(job_id, "partial", scan_id=scan_id,
                        error=f"Scan completed but normalized finding ingestion failed: {str(ingest_error)[:800]}")
             return
-        update_job(job_id, "partial" if scan_status == "partial" else "succeeded", scan_id=scan_id)
+        update_job(job_id, "partial" if scan_status == "partial" else "completed", scan_id=scan_id)
+    except (TimeoutError, ConnectionError, subprocess.TimeoutExpired, httpx.TransportError) as exc:
+        update_job(job_id, "running", error=f"Transient scanner failure; retry is being scheduled: {str(exc)[:800]}")
+        raise
     except Exception as exc:
         update_job(job_id, "failed", error=str(exc)[:1000])
 
@@ -562,7 +565,10 @@ def _execute_dast_job(job_id: int, payload: dict):
             update_job(job_id, "partial", scan_id=scan_id,
                        error=f"DAST completed but normalized finding ingestion failed: {str(ingest_error)[:800]}")
             return
-        update_job(job_id, "partial" if result.status == "partial" else "succeeded", scan_id=scan_id)
+        update_job(job_id, "partial" if result.status == "partial" else "completed", scan_id=scan_id)
+    except (TimeoutError, ConnectionError, subprocess.TimeoutExpired, httpx.TransportError) as exc:
+        update_job(job_id, "running", error=f"Transient DAST failure; retry is being scheduled: {str(exc)[:800]}")
+        raise
     except Exception as exc:
         update_job(job_id, "failed", error=str(exc)[:1000])
 
