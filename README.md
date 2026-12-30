@@ -171,6 +171,8 @@ Set `POSTGRES_PASSWORD` to a unique strong value in `.env`. The Compose API cont
 ```bash
 cd backend
 alembic upgrade head
+# Optional one-time import of an existing SQLite scan history:
+LEGACY_SQLITE_PATH=/data/devsecops.db python scripts/migrate_sqlite_to_postgres.py
 celery -A app.celery_app:celery_app worker --loglevel=INFO --queues=repository,dast
 ```
 
