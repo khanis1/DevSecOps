@@ -149,7 +149,7 @@ function App(){
     {(intelligence.attack_paths||[]).length?(intelligence.attack_paths||[]).map(path=><article className="risk-card" key={path.path_id}><div className="risk-card-heading"><div><b>{path.asset}</b><small>{path.type.replaceAll("_"," ")}</small></div><strong className="risk-score">{path.risk_score}</strong></div><p>{path.entry_condition}</p><small>{path.impact_nodes?.length||0} high-impact findings · {path.disclaimer}</small></article>):<div className="compact-empty">No candidate paths were generated from the current asset exposure tags.</div>}
    </section>
    <section className="panel"><div className="panel-heading"><div><h3>Highest contextual risk</h3><p>Severity plus available asset and exploit evidence.</p></div></div>
-    {(intelligence.findings||[]).slice(0,10).length?(intelligence.findings||[]).slice(0,10).map(item=><div className="risk-finding" key={item.id}><div><b>{item.title}</b><small>{item.asset?.identifier||"Unknown asset"} · {item.scanner}</small></div><strong className="risk-score">{item.risk_score}</strong></div>):<div className="compact-empty">No normalized findings available yet.</div>}
+    {(intelligence.findings||[]).filter(item=>["open","in_progress"].includes(item.status)).slice(0,10).length?(intelligence.findings||[]).filter(item=>["open","in_progress"].includes(item.status)).slice(0,10).map(item=><div className="risk-finding" key={item.id}><div><b>{item.title}</b><small>{item.asset?.identifier||"Unknown asset"} · {item.scanner}</small></div><strong className="risk-score">{item.risk_score}</strong></div>):<div className="compact-empty">No normalized findings available yet.</div>}
    </section>
   </div>
  </div>
