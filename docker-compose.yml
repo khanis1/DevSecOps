@@ -8,7 +8,6 @@ services:
       SENTINEL_APP_PASSWORD: ${SENTINEL_APP_PASSWORD:?Set SENTINEL_APP_PASSWORD in .env}
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./deploy/postgres/init-app-role.sh:/docker-entrypoint-initdb.d/01-init-app-role.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U sentinel_admin -d sentinel"]
       interval: 5s
@@ -26,6 +25,17 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
+  db-init:
+    image: postgres:16-alpine
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      SENTINEL_APP_PASSWORD: ${SENTINEL_APP_PASSWORD:?Set SENTINEL_APP_PASSWORD in .env}
+    volumes:
+      - ./deploy/postgres/ensure-app-role.sh:/usr/local/bin/ensure-app-role.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/ensure-app-role.sh"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
   api:
     build: {context: ./backend}
     command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
@@ -52,6 +62,7 @@ services:
     ports: ["127.0.0.1:8000:8000"]
     depends_on:
       postgres: {condition: service_healthy}
+      db-init: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
       zap: {condition: service_started}
     restart: unless-stopped
