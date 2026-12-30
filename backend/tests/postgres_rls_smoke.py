@@ -4,7 +4,7 @@ import psycopg
 
 
 def main():
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    with psycopg.connect(os.environ["DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://")) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT set_config('sentinel.tenant_id', 'rls-tenant-a', true)")
             cur.execute(
