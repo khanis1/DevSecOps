@@ -14,13 +14,13 @@ Sentinel is a security-operations workbench that orchestrates established scanni
 | Code quality | Ruff + Radon | Python linting, cyclomatic complexity and maintainability index |
 | Pull-request review | CodeRabbit GitHub App | Read CodeRabbit review summaries and inline PR comments |
 
-The platform normalizes scanner output, records scan history in SQLite, and generates detailed multi-section PDF assessments plus SARIF 2.1.0 exports for compatible code-scanning workflows. Scanner errors are shown as failed/partial coverage, never as a clean result.
+The platform normalizes scanner output, records scan history in PostgreSQL, and generates detailed multi-section PDF assessments plus SARIF 2.1.0 exports for compatible code-scanning workflows. Scanner errors are shown as failed/partial coverage, never as a clean result.
 
 ## Architecture
 
-- `backend/`: FastAPI control plane, scanner adapters, SQLite persistence, GitHub review ingestion and PDF reporting.
+- `backend/`: FastAPI control plane, scanner adapters, tenant-scoped SQLAlchemy persistence, GitHub review ingestion and PDF reporting.
 - `frontend/`: React/Vite responsive security dashboard.
-- `docker-compose.yml`: local development services, including OWASP ZAP.
+- `docker-compose.yml`: PostgreSQL, Redis, FastAPI, Celery worker, React frontend and OWASP ZAP.
 - `workspace/`: local mount point for repositories to scan. Do not commit application source code or secrets into this folder.
 
 ## Start locally
@@ -40,7 +40,7 @@ docker compose up --build
 
 You can either paste an HTTPS/SSH repository URL in the dashboard for a managed clone, or place a local checkout in `workspace/` and provide its container path, for example `/workspace/my-project`. Remote Git hosts are restricted by `GIT_ALLOWED_HOSTS` (default: github.com, gitlab.com, bitbucket.org). Remote scans clone the complete history so Gitleaks can inspect historical commits; large repositories may take longer. For private GitHub repositories, set `GITHUB_TOKEN` to a fine-grained token with repository contents read access. The same token can be used to read CodeRabbit PR review comments.
 
-The backend image installs Semgrep, Gitleaks, Trivy, Ruff and Radon. OWASP ZAP runs as a separate service. The API container is not given access to the Docker socket.
+The backend image installs Semgrep, Gitleaks, Trivy, Ruff and Radon. PostgreSQL stores scan/job data, Redis brokers Celery work, and the dedicated worker executes scanners outside the FastAPI request process. OWASP ZAP runs as a separate service. The API container is not given access to the Docker socket.
 
 ## DAST authorization and network safety
 
@@ -102,7 +102,7 @@ Commercial products provide additional proprietary vulnerability intelligence, e
 
 ## Runtime integration settings
 
-Open **Settings** in the dashboard to configure a GitLab instance URL, a GitLab access token, repository host allowlists, and the default DAST server URL / DAST hostname allowlist. GitLab tokens are encrypted in the SQLite settings store and are never returned by the settings API. Use a GitLab token with the minimum required repository read permissions.
+Open **Settings** in the dashboard to configure a GitLab instance URL, a GitLab access token, repository host allowlists, and the default DAST server URL / DAST hostname allowlist. GitLab tokens are encrypted in the existing local settings store and are never returned by the settings API. Use a GitLab token with the minimum required repository read permissions.
 
 Before first startup, generate a persistent Fernet encryption key and place it in `.env` as `SETTINGS_ENCRYPTION_KEY`:
 
@@ -133,7 +133,7 @@ When `API_ACCESS_TOKEN` is set, API routes and OpenAPI documentation require `Au
 
 ## Scan jobs and finding lifecycle
 
-Repository and DAST scans are submitted as background jobs. The API returns a `job_id` immediately; query `GET /api/v1/jobs/{job_id}` for queued/running/completed/failed/interrupted state. Worker concurrency and queue capacity are controlled with `SCAN_WORKERS` and `SCAN_QUEUE_SIZE` (limits apply per API process). The supplied systemd unit uses one Uvicorn worker because the initial executor is process-local; scale horizontally only after moving jobs to a shared queue such as Redis/Celery. Jobs are persisted in SQLite; jobs still in flight when the API process restarts are marked interrupted rather than being reported as successful.
+Repository and DAST scans are submitted as background jobs. The API returns a `job_id` immediately; query `GET /api/v1/jobs/{job_id}` for queued/running/completed/failed/interrupted state. Worker concurrency and queue capacity are controlled with `SCAN_WORKERS` and `SCAN_QUEUE_SIZE` (limits apply per API process). Celery workers are separate from API processes. Configure worker concurrency and time limits in the deployment environment. Jobs and scan history are persisted in PostgreSQL. Celery retains queued tasks across API restarts; running jobs are marked failed during API startup recovery if they were not completed.
 
 Trivy also attempts a CycloneDX SBOM export; the Reports page exposes an SBOM download when that artifact is available. License findings are normalized separately from CVE findings. Findings are available through `GET /api/v1/findings`. Use `PATCH /api/v1/findings/{finding_id}` to update status, assignee, and triage notes. Supported statuses are Open, In Progress, Resolved, False Positive, and Risk Accepted. Risk acceptance requires a current/future expiry date and a documented owner/justification from the dashboard. Triage state is keyed by project and finding ID, and survives subsequent scans.
 
@@ -158,3 +158,22 @@ The inventory supports connection testing, editing, enabling/disabling, selectin
 The GitLab dashboard's connection selector determines the credential and base URL used for project inventory and project access-token operations. Every request includes the selected credential ID; switching connections clears the previous project/token view and loads data from the newly selected GitLab instance. Repository cloning selects a stored, enabled credential matching the repository hostname.
 
 Recommended token scopes and permissions depend on the operations you need. Use the minimum scopes required; project-token inventory and revocation require the appropriate Maintainer/Owner permissions. Never paste a token into an issue, log, or repository file.
+
+
+## Phase 1 foundation: PostgreSQL and Celery
+
+The Docker Compose deployment now provisions PostgreSQL 16, Redis 7, the FastAPI control plane, a Celery scanner worker, the React frontend, and OWASP ZAP. SQLAlchemy 2.x models and Alembic migrations define tenant-scoped scan history, jobs, assets, normalized finding records, and finding triage state. PostgreSQL row-level security is enabled and forced for these tables; application transactions set the tenant context from the authenticated bearer token.
+
+Set `POSTGRES_PASSWORD` to a unique strong value in `.env`. The Compose API container applies Alembic migrations before starting. For native deployments, set `DATABASE_URL` and run:
+
+```bash
+cd backend
+alembic upgrade head
+celery -A app.celery_app:celery_app worker --loglevel=INFO --queues=repository,dast
+```
+
+Use either `API_ACCESS_TOKEN` for the default tenant or `TENANT_API_TOKENS` as a JSON object mapping tenant IDs to distinct 32+ character bearer tokens, for example `{"team-a":"<secret-a>","team-b":"<secret-b>"}`. Tenant identity is derived from the validated token, not from a caller-controlled tenant header. Scan/job APIs and storage queries are tenant scoped. PostgreSQL RLS provides a second enforcement layer.
+
+Repository and DAST submissions are dispatched to Celery and return a `job_id` and `task_id`. Job states include `queued`, `running`, `succeeded`, `failed`, `cancelled`, and `partial`. Query `GET /api/v1/jobs/{job_id}`; request cancellation with `POST /api/v1/jobs/{job_id}/cancel`. Celery tasks have configurable hard and soft time limits. The current deployment uses separate repository and DAST queues, but does not yet provide independent concurrency pools for each individual scanner adapter.
+
+The new SQLAlchemy finding model provides the normalized storage contract (including CVSS, CWE, package, location, ownership, SLA, JSON evidence and fingerprint fields). Existing scanner-result JSON and SARIF/PDF compatibility are retained while the scanner-to-normalized-finding ingestion path is migrated in a subsequent increment. Integration settings remain in the existing encrypted settings store and are not yet tenant-separated; do not treat this phase as complete multi-tenant SaaS isolation for GitLab credentials.
