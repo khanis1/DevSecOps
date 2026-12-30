@@ -83,7 +83,7 @@ def create_job(kind: str, project: str, request: dict) -> int:
         return row.id
 
 
-def update_job(job_id: int, status: str, scan_id: int | None = None, error: str | None = None) -> None:
+def update_job(job_id: int, status: str, scan_id: int | None = None, error: str | None = None, task_id: str | None = None) -> None:
     with _new_session() as db:
         row = db.scalar(select(ScanJob).where(ScanJob.id == job_id, ScanJob.tenant_id == current_tenant()))
         if row is None: return
@@ -97,7 +97,7 @@ def update_job(job_id: int, status: str, scan_id: int | None = None, error: str 
 def _job_dict(row):
     return {"id": row.id, "kind": row.kind, "project": row.project, "status": row.status,
             "request": row.request, "created_at": row.created_at.isoformat(),
-            "updated_at": row.updated_at.isoformat(), "scan_id": row.scan_id, "error": row.error}
+            "updated_at": row.updated_at.isoformat(), "scan_id": row.scan_id, "error": row.error, "task_id": row.task_id}
 
 
 def get_job(job_id: int) -> dict | None:
