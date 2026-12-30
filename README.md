@@ -60,6 +60,8 @@ This is an integration with CodeRabbit's GitHub review output. It does not reimp
 
 - `GET /health` — service health.
 - `GET /api/v1/scanners` — scanner catalogue.
+- `POST /api/v1/assets` / `GET /api/v1/assets` — register and list tenant-scoped assets.
+- `POST /api/v1/normalized-findings` / `GET /api/v1/normalized-findings` — ingest and list normalized findings.
 - `POST /api/v1/scans/repository` — run repository scanners against a mounted workspace directory.
 - `POST /api/v1/scans/dast` — run a ZAP passive baseline scan against an allowlisted URL.
 - `GET /api/v1/scans` and `GET /api/v1/scans/{id}` — scan history and evidence.
