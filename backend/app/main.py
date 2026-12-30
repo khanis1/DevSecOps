@@ -344,7 +344,7 @@ def _execute_repository_job(job_id: int, payload: dict):
         project_name = request.repository_url or str(Path(request.repository_path).resolve())
         scan_status = "completed" if all(result.status == "completed" for result in results) else "partial"
         scan_id = save_scan(project_name, request.branch or "", scan_status, serialized)
-        update_job(job_id, "completed", scan_id=scan_id)
+        update_job(job_id, "partial" if scan_status == "partial" else "succeeded", scan_id=scan_id)
     except Exception as exc:
         update_job(job_id, "failed", error=str(exc)[:1000])
 
@@ -381,7 +381,7 @@ def _execute_dast_job(job_id: int, payload: dict):
         if result.status == "failed":
             raise RuntimeError(result.error or "DAST scanner failed.")
         scan_id = save_scan(request.target_url, "", result.status, [result.to_dict()])
-        update_job(job_id, "completed", scan_id=scan_id)
+        update_job(job_id, "partial" if result.status == "partial" else "succeeded", scan_id=scan_id)
     except Exception as exc:
         update_job(job_id, "failed", error=str(exc)[:1000])
 
