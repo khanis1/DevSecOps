@@ -1,0 +1,27 @@
+"""PostgreSQL RLS smoke test used by CI after Alembic migration."""
+import os
+import psycopg
+
+
+def main():
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('sentinel.tenant_id', 'rls-tenant-a', true)")
+            cur.execute(
+                "INSERT INTO assets (tenant_id, type, identifier, tags, first_seen, last_seen) "
+                "VALUES ('rls-tenant-a', 'repo', 'rls-smoke-repository', '{}'::jsonb, now(), now())"
+            )
+        conn.commit()
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('sentinel.tenant_id', 'rls-tenant-b', true)")
+            cur.execute("SELECT count(*) FROM assets WHERE identifier='rls-smoke-repository'")
+            assert cur.fetchone()[0] == 0, "RLS exposed tenant-a asset to tenant-b"
+            cur.execute("SELECT set_config('sentinel.tenant_id', 'rls-tenant-a', true)")
+            cur.execute("SELECT count(*) FROM assets WHERE identifier='rls-smoke-repository'")
+            assert cur.fetchone()[0] == 1, "RLS hid tenant-a asset from its owner"
+            cur.execute("DELETE FROM assets WHERE identifier='rls-smoke-repository'")
+        conn.commit()
+
+
+if __name__ == "__main__":
+    main()
