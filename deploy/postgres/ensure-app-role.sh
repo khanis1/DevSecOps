@@ -3,7 +3,7 @@ set -eu
 
 : "${SENTINEL_APP_PASSWORD:?SENTINEL_APP_PASSWORD must be set}"
 
-psql --host postgres --username sentinel_admin --dbname sentinel \
+psql --host postgres --username sentinel --dbname sentinel \
   --set=ON_ERROR_STOP=1 --set=app_password="$SENTINEL_APP_PASSWORD" <<'SQL'
 SELECT format(
   'CREATE ROLE sentinel_app LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS',
