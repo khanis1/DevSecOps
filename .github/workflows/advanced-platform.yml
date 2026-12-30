@@ -90,4 +90,6 @@ jobs:
       - name: Apply PostgreSQL migrations
         env:
           DATABASE_URL: postgresql+psycopg://sentinel:sentinel@localhost:5432/sentinel
-        run: alembic upgrade head
+        run: |
+          alembic upgrade head
+          python tests/postgres_rls_smoke.py
