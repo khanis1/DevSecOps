@@ -304,7 +304,7 @@ def _dast_scope_regex(target: str) -> str:
     return f"^{re.escape(parsed.scheme)}://{host_pattern}{port_pattern}(?:/.*)?$"
 
 
-def run_zap_baseline(target, active=False):
+def run_zap_baseline(target, active=False, ajax_spider=False):
     started = time.monotonic()
     base = os.getenv("ZAP_API_URL", "http://zap:8080").rstrip("/")
     key = os.getenv("ZAP_API_KEY", "")
@@ -363,6 +363,28 @@ def run_zap_baseline(target, active=False):
                 time.sleep(2)
             else:
                 raise RuntimeError("ZAP spider scan timed out.")
+
+            if ajax_spider:
+                ajax_start = client.get(
+                    base + "/JSON/ajaxSpider/action/scan/",
+                    params={"apikey": key, "url": target, "inScopeOnly": "true",
+                            "contextName": context_name},
+                )
+                ajax_start.raise_for_status()
+                ajax_deadline = time.monotonic() + 300
+                while time.monotonic() < ajax_deadline:
+                    ajax_state = client.get(
+                        base + "/JSON/ajaxSpider/view/status/", params={"apikey": key}
+                    )
+                    ajax_state.raise_for_status()
+                    if str(ajax_state.json().get("status", "")).lower() == "stopped":
+                        break
+                    time.sleep(2)
+                else:
+                    try:
+                        client.get(base + "/JSON/ajaxSpider/action/stop/", params={"apikey": key})
+                    finally:
+                        raise RuntimeError("ZAP AJAX spider timed out.")
 
             passive_deadline = time.monotonic() + 180
             while time.monotonic() < passive_deadline:
