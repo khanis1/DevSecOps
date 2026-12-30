@@ -327,10 +327,10 @@ def revoke_gitlab_project_token(project_id: int, token_id: int, credential_id: s
 @app.get("/api/v1/scanners")
 def scanners():
     return {
-        "sast": [{"id": "semgrep", "name": "Semgrep"}],
+        "sast": [{"id": "semgrep", "name": "Semgrep"}, {"id": "bandit", "name": "Bandit (Python)"}],
         "sca_iac": [{"id": "trivy", "name": "Trivy"}],
         "secrets": [{"id": "gitleaks", "name": "Gitleaks"}],
-        "dast": [{"id": "owasp-zap", "name": "OWASP ZAP", "mode": "passive baseline", "active_mode": "opt-in"}],
+        "dast": [{"id": "owasp-zap", "name": "OWASP ZAP", "mode": "passive baseline", "ajax_spider": "opt-in", "active_mode": "opt-in"}],
         "quality": [{"id": "ruff", "name": "Ruff"}, {"id": "radon", "name": "Radon complexity and maintainability"}],
     }
 
