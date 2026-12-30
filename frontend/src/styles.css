@@ -392,3 +392,7 @@ td small { display: block; font-family: var(--font-mono); font-size: 11.5px; ove
 .risk-actions button { min-height: 32px; padding: 0 10px; font-size: 12px; }
 .risk-finding { align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
 @media (max-width: 900px) { .risk-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.risk-asset-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; margin-top: 14px; }
+.risk-asset-controls > label:not(.toggle-row) { display: flex; flex-direction: column; gap: 6px; flex: 1 1 190px; min-width: 0; }
+.risk-asset-controls .toggle-row { display: inline-flex; align-items: center; gap: 8px; padding: 8px 0; }
