@@ -65,3 +65,16 @@ class Finding(Base):
     sla_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     raw_evidence: Mapped[dict] = mapped_column(JSON_VALUE, nullable=False, default=dict)
     fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+
+class FindingState(Base):
+    __tablename__ = "finding_states"
+    __table_args__ = (UniqueConstraint("tenant_id", "project", "finding_id", name="uq_finding_state_tenant_key"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
+    project: Mapped[str] = mapped_column(String(2048), nullable=False)
+    finding_id: Mapped[str] = mapped_column(String(512), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="Open")
+    assignee: Mapped[str | None] = mapped_column(String(200))
+    note: Mapped[str | None] = mapped_column(Text)
+    risk_acceptance_until: Mapped[str | None] = mapped_column(String(32))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
