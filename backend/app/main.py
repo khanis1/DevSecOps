@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from datetime import date, datetime
 from typing import Literal
 from .scanners import run_repository_scans, run_zap_baseline, validate_dast_target
-from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, list_findings, update_finding_state, create_asset, list_assets, create_normalized_finding, list_normalized_findings)
+from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, list_findings, update_finding_state, create_asset, list_assets, create_normalized_finding, list_normalized_findings, persist_finding_correlations, update_finding_correlation)
 from .reporting import build_security_report
 from .github_reviews import fetch_pull_request_reviews
 from .sarif import build_sarif
@@ -124,6 +124,12 @@ class FindingStateRequest(BaseModel):
     assignee: str | None = Field(default=None, max_length=200)
     note: str | None = Field(default=None, max_length=4000)
     risk_acceptance_until: date | None = None
+
+
+class CorrelationStateRequest(BaseModel):
+    status: Literal["open", "confirmed", "false_positive", "accepted_risk"]
+    assignee: str | None = Field(default=None, max_length=200)
+    note: str | None = Field(default=None, max_length=4000)
 
 @app.on_event("startup")
 def startup():
@@ -381,7 +387,23 @@ def finding_intelligence(limit: int = 5000):
     """Return tenant-scoped cross-scanner correlation, risk scores and attack paths."""
     if limit < 1 or limit > 5000:
         raise HTTPException(status_code=400, detail="limit must be between 1 and 5000.")
-    return build_finding_intelligence(list_assets(2000), list_normalized_findings(limit))
+    result = build_finding_intelligence(list_assets(2000), list_normalized_findings(limit))
+    states = persist_finding_correlations(result["correlations"])
+    for group in result["correlations"]:
+        group.update(states.get(group["correlation_id"], {}))
+    return result
+
+
+@app.patch("/api/v1/analytics/correlations/{correlation_id}")
+def triage_finding_correlation(correlation_id: str, request: CorrelationStateRequest):
+    if not re.fullmatch(r"[a-f0-9]{20}", correlation_id):
+        raise HTTPException(status_code=400, detail="Invalid correlation identifier.")
+    result = update_finding_correlation(
+        correlation_id, request.status, request.assignee, request.note
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="Correlation group was not found in this tenant.")
+    return result
 
 
 @app.get("/api/v1/scans/{scan_id}")
