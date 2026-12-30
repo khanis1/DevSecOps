@@ -30,6 +30,9 @@ def test_correlation_groups_keep_analyst_state_and_are_tenant_scoped(tmp_path, m
         assert storage.update_finding_correlation(
             group["correlation_id"], "false_positive", "Other", "Not this tenant."
         ) is None
+        assert storage.update_asset_metadata(asset["id"], {
+            "environment": "production", "tags": {"internet_facing": True}
+        }) is None
         assert storage.persist_finding_correlations([]) == {}
     finally:
         reset_tenant(tenant_b)
