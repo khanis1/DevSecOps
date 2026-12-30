@@ -33,6 +33,7 @@ def test_scan_output_is_ingested_into_normalized_inventory(configured_settings, 
     assert findings[0]["scanner"] == "trivy"
     assert findings[0]["package"] == "example-package"
     assert findings[0]["raw_evidence"]["cve"] == "CVE-2026-12345"
+    assert findings[0]["raw_evidence"]["id"] == "stable-trivy-id"
     metadata = storage.update_asset_metadata(assets[0]["id"], {
         "environment": "production",
         "tags": {"internet_facing": True, "critical_service": True},
@@ -52,3 +53,13 @@ def test_scan_output_is_ingested_into_normalized_inventory(configured_settings, 
     assert refreshed_asset["environment"] == "production"
     assert refreshed_asset["tags"]["internet_facing"] is True
     assert refreshed_asset["owner_team"] == "AppSec"
+
+    # Legacy analyst triage state is reflected in the normalized risk inventory.
+    storage.update_finding_state(
+        "https://gitlab.example/acme/app", "stable-trivy-id",
+        "Resolved", "AppSec", "Patch deployed.", None,
+    )
+    triaged = storage.list_normalized_findings()
+    assert triaged[0]["status"] == "resolved"
+    assert triaged[0]["owner"] == "AppSec"
+    assert triaged[0]["analyst_note"] == "Patch deployed."
