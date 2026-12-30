@@ -34,6 +34,11 @@ def test_scan_output_is_ingested_into_normalized_inventory(configured_settings, 
     assert findings[0]["package"] == "example-package"
     assert findings[0]["raw_evidence"]["cve"] == "CVE-2026-12345"
 
-    # Re-ingestion of the same stable scanner finding updates one record, not duplicates.
+    # Re-ingestion refreshes scanner-owned evidence without creating duplicates.
+    results[0]["findings"][0]["severity"] = "MEDIUM"
+    results[0]["findings"][0]["description"] = "Updated advisory description."
     assert main._ingest_normalized_findings("https://gitlab.example/acme/app", results) == 1
-    assert len(storage.list_normalized_findings()) == 1
+    refreshed = storage.list_normalized_findings()
+    assert len(refreshed) == 1
+    assert refreshed[0]["severity"] == "MEDIUM"
+    assert refreshed[0]["description"] == "Updated advisory description."
