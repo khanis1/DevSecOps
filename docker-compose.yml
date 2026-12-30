@@ -78,6 +78,7 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
+      zap: {condition: service_started}
     restart: unless-stopped
   zap:
     image: ghcr.io/zaproxy/zaproxy:stable
