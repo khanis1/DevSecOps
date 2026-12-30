@@ -269,7 +269,7 @@ def list_normalized_findings(limit: int = 1000) -> list[dict]:
         return [normalized_finding_dict(row) for row in rows]
 
 
-def persist_finding_correlations(groups: list[dict]) -> dict[str, dict]:
+def persist_finding_correlations(groups: list[dict], mark_missing_inactive: bool = True) -> dict[str, dict]:
     """Upsert active correlation groups while preserving analyst decisions."""
     from .models import FindingCorrelation
     initialize()
@@ -306,10 +306,11 @@ def persist_finding_correlations(groups: list[dict]) -> dict[str, dict]:
                 for key, value in values.items():
                     setattr(row, key, value)
                 row.updated_at = now
-        for row in existing:
-            if row.correlation_id not in active_ids:
-                row.active = False
-                row.updated_at = now
+        if mark_missing_inactive:
+            for row in existing:
+                if row.correlation_id not in active_ids:
+                    row.active = False
+                    row.updated_at = now
         db.commit()
         return {
             key: {
