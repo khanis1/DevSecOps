@@ -83,5 +83,40 @@ def main():
         conn.commit()
 
 
+    # Exercise the application's own SQLAlchemy storage session factory.
+    # create_job() commits and refreshes the row, which starts a second
+    # transaction; tenant context must be re-applied for that RLS-protected read.
+    from app import storage
+    from app.db import set_tenant, reset_tenant
+
+    tenant_token = set_tenant("rls-tenant-a")
+    try:
+        job_id = storage.create_job(
+            "repository", "rls-storage-session-regression", {"branch": "main"}
+        )
+        created = storage.get_job(job_id)
+        assert created is not None and created["status"] == "queued", (
+            "Storage could not read back its newly-created job under PostgreSQL RLS"
+        )
+
+        other_tenant_token = set_tenant("rls-tenant-b")
+        try:
+            assert storage.get_job(job_id) is None, (
+                "Storage exposed a tenant-a job to tenant-b"
+            )
+        finally:
+            reset_tenant(other_tenant_token)
+    finally:
+        reset_tenant(tenant_token)
+
+    with psycopg.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT set_config('sentinel.tenant_id', 'rls-tenant-a', true)")
+            cur.execute(
+                "DELETE FROM scan_jobs WHERE project='rls-storage-session-regression'"
+            )
+        conn.commit()
+
+
 if __name__ == "__main__":
     main()
