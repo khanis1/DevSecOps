@@ -116,6 +116,7 @@ class DastScanRequest(BaseModel):
     target_url: str = Field(..., min_length=8, max_length=2048)
     mode: str = Field(default="baseline", pattern="^(baseline|active)$")
     confirm_authorized: bool = False
+    ajax_spider: bool = False
 
 
 class FindingStateRequest(BaseModel):
@@ -560,7 +561,7 @@ def _execute_dast_job(job_id: int, payload: dict):
     update_job(job_id, "running")
     try:
         request = DastScanRequest.model_validate(payload)
-        result = run_zap_baseline(request.target_url, active=request.mode == "active")
+        result = run_zap_baseline(request.target_url, active=request.mode == "active", ajax_spider=request.ajax_spider)
         if result.status == "failed":
             raise RuntimeError(result.error or "DAST scanner failed.")
         serialized = [result.to_dict()]
