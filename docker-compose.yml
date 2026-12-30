@@ -90,6 +90,7 @@ services:
       - sentinel-data:/data
     depends_on:
       postgres: {condition: service_healthy}
+      db-init: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
       zap: {condition: service_started}
     restart: unless-stopped
