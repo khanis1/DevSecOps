@@ -1,5 +1,6 @@
 from app import jobs
 from app.db import set_tenant, reset_tenant
+import pytest
 
 
 def test_submit_job_routes_task_and_propagates_tenant(monkeypatch):
@@ -13,8 +14,8 @@ def test_submit_job_routes_task_and_propagates_tenant(monkeypatch):
     monkeypatch.setattr(jobs.celery_app, "send_task", fake_send_task)
     token = set_tenant("tenant-blue")
     try:
-        result = jobs.submit_job(lambda: None)
-        assert result is None  # unknown task callables are not accepted
+        with pytest.raises(ValueError):
+            jobs.submit_job(lambda: None)
         def _execute_repository_job(job_id, payload): pass
         result = jobs.submit_job(_execute_repository_job, 9, {"scanners": ["semgrep"]})
     finally:
