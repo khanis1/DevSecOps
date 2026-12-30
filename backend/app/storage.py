@@ -267,3 +267,87 @@ def list_normalized_findings(limit: int = 1000) -> list[dict]:
         rows = db.scalars(select(Finding).where(Finding.tenant_id == current_tenant())
                           .order_by(Finding.last_seen.desc()).limit(max(1, min(int(limit), 5000)))).all()
         return [normalized_finding_dict(row) for row in rows]
+
+
+def persist_finding_correlations(groups: list[dict]) -> dict[str, dict]:
+    """Upsert active correlation groups while preserving analyst decisions."""
+    from .models import FindingCorrelation
+    initialize()
+    now = datetime.now(timezone.utc)
+    with _new_session() as db:
+        existing = db.scalars(select(FindingCorrelation).where(
+            FindingCorrelation.tenant_id == current_tenant()
+        )).all()
+        by_id = {row.correlation_id: row for row in existing}
+        active_ids = set()
+        for group in groups:
+            correlation_id = str(group["correlation_id"])
+            active_ids.add(correlation_id)
+            row = by_id.get(correlation_id)
+            values = {
+                "asset_id": group["asset_id"],
+                "correlation_key": group["correlation_key"],
+                "finding_ids": group["finding_ids"],
+                "scanners": group["scanners"],
+                "max_risk_score": group["max_risk_score"],
+                "title": group["title"],
+                "active": True,
+                "last_seen": now,
+            }
+            if row is None:
+                row = FindingCorrelation(
+                    tenant_id=current_tenant(),
+                    correlation_id=correlation_id,
+                    **values,
+                )
+                db.add(row)
+                by_id[correlation_id] = row
+            else:
+                for key, value in values.items():
+                    setattr(row, key, value)
+                row.updated_at = now
+        for row in existing:
+            if row.correlation_id not in active_ids:
+                row.active = False
+                row.updated_at = now
+        db.commit()
+        return {
+            key: {
+                "status": row.status,
+                "assignee": row.assignee,
+                "note": row.note,
+                "active": row.active,
+                "first_seen": row.first_seen.isoformat(),
+                "last_seen": row.last_seen.isoformat(),
+                "updated_at": row.updated_at.isoformat(),
+            }
+            for key, row in by_id.items()
+        }
+
+
+def update_finding_correlation(correlation_id: str, status: str,
+                               assignee: str | None = None, note: str | None = None) -> dict | None:
+    from .models import FindingCorrelation
+    initialize()
+    with _new_session() as db:
+        row = db.scalar(select(FindingCorrelation).where(
+            FindingCorrelation.tenant_id == current_tenant(),
+            FindingCorrelation.correlation_id == correlation_id,
+        ))
+        if row is None:
+            return None
+        row.status = status
+        if assignee is not None:
+            row.assignee = assignee
+        if note is not None:
+            row.note = note
+        row.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return {
+            "correlation_id": row.correlation_id,
+            "status": row.status,
+            "assignee": row.assignee,
+            "note": row.note,
+            "active": row.active,
+            "updated_at": row.updated_at.isoformat(),
+        }
