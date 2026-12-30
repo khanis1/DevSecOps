@@ -368,10 +368,12 @@ def scan_repository(request: RepoScanRequest):
             raise HTTPException(status_code=400, detail="Repository path must be an existing directory under SCAN_WORKSPACE.")
         project = str(source)
     job_id = create_job("repository", project, request.model_dump())
-    if not submit_job(_execute_repository_job, job_id, request.model_dump()):
+    task_id = submit_job(_execute_repository_job, job_id, request.model_dump())
+    if not task_id:
         update_job(job_id, "rejected", error="Scan capacity is full. Retry after a running scan completes.")
-        raise HTTPException(status_code=429, detail="Scan capacity is full. Retry shortly.")
-    return {"job_id": job_id, "status": "queued"}
+        raise HTTPException(status_code=503, detail="Scan queue is unavailable. Retry shortly.")
+    update_job(job_id, "queued", task_id=task_id)
+    return {"job_id": job_id, "task_id": task_id, "status": "queued"}
 
 def _execute_dast_job(job_id: int, payload: dict):
     update_job(job_id, "running")
@@ -397,10 +399,12 @@ def scan_dast(request: DastScanRequest):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     job_id = create_job("dast", request.target_url, request.model_dump())
-    if not submit_job(_execute_dast_job, job_id, request.model_dump()):
+    task_id = submit_job(_execute_dast_job, job_id, request.model_dump())
+    if not task_id:
         update_job(job_id, "rejected", error="Scan capacity is full. Retry after a running scan completes.")
-        raise HTTPException(status_code=429, detail="Scan capacity is full. Retry shortly.")
-    return {"job_id": job_id, "status": "queued"}
+        raise HTTPException(status_code=503, detail="Scan queue is unavailable. Retry shortly.")
+    update_job(job_id, "queued", task_id=task_id)
+    return {"job_id": job_id, "task_id": task_id, "status": "queued"}
 
 
 @app.get("/api/v1/jobs")
