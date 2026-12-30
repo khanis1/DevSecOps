@@ -17,9 +17,9 @@ from reportlab.platypus import (CondPageBreak, KeepTogether, PageBreak, Paragrap
 from .remediation import guidance_for
 
 SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
-INK, MUTED, LINE, SOFT = (colors.HexColor(c) for c in ("#17191d", "#5b6270", "#dfe1e6", "#f4f5f7"))
-ACCENT = colors.HexColor("#ff5c1a")
-TONE = {s: colors.HexColor(c) for s, c in zip(SEVERITIES, ("#b3261e", "#d9480f", "#b7791f", "#1d57b8", "#6b7280"))}
+INK, MUTED, LINE, SOFT = (colors.HexColor(c) for c in ("#14233b", "#5b6575", "#dde1e8", "#f5f6f8"))
+ACCENT = colors.HexColor("#1f3a5f")  # corporate navy
+TONE = {s: colors.HexColor(c) for s, c in zip(SEVERITIES, ("#7a1f2b", "#a63d40", "#8a7440", "#44688f", "#7d8594"))}
 TARGET = {"CRITICAL": "24 hours", "HIGH": "7 days", "MEDIUM": "30 days", "LOW": "90 days", "INFO": "Review"}
 RISK = {"CRITICAL": "Critical risk", "HIGH": "High risk", "MEDIUM": "Medium risk", "LOW": "Low risk", "INFO": "Informational only"}
 WIDTH = A4[0] - 32 * mm - 12  # the page frame adds 6 pt padding on each side
@@ -51,7 +51,7 @@ def _location(finding: dict) -> str:
 def _link(value: str, limit: int = 105) -> str:
     label = value if len(value) <= limit else value[: limit - 1] + "…"
     if value.startswith(("http://", "https://")):
-        return f'<a href={quoteattr(value)} color="#1d57b8">{_text(label)}</a>'
+        return f'<a href={quoteattr(value)} color="#2c5282">{_text(label)}</a>'
     return _text(label)
 
 
@@ -96,7 +96,7 @@ def _table(rows, widths, header=True, extra=()):
              ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
              ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6)]
     if header:
-        style.append(("BACKGROUND", (0, 0), (-1, 0), INK))
+        style.append(("BACKGROUND", (0, 0), (-1, 0), ACCENT))
     table.setStyle(TableStyle(style + list(extra)))
     return table
 
@@ -151,18 +151,19 @@ def _dashboard(project, revision, scan_results, findings, issues, created, notic
                        f"&nbsp;·&nbsp; Confidential", NOTE), Spacer(1, 4 * mm)]
     if notice:
         story.append(_table([[Paragraph(f"<b>{_text(notice)}</b>", BODY)]], [WIDTH], header=False,
-                            extra=[("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#fff1d6"))]))
+                            extra=[("BACKGROUND", (0, 0), (-1, -1), SOFT)]))
         story.append(Spacer(1, 3 * mm))
     tone = TONE[worst] if worst else MUTED
-    banner = Paragraph(f'<font color="white" size="13"><b>Overall rating: {rating}</b></font><br/>'
-                       f'<font color="white">{urgent} issue(s) need action first. '
+    banner = Paragraph(f'<font color="{tone.hexval().replace("0x", "#")}" size="13"><b>Overall rating: {rating}</b></font><br/>'
+                       f'<font>{urgent} issue(s) need action first. '
                        f'{len(issues)} distinct issue(s) explain all {len(findings):,} results.</font>', BODY)
-    story += [_table([[banner]], [WIDTH], header=False, extra=[("BACKGROUND", (0, 0), (-1, -1), tone)]),
+    story += [_table([[banner]], [WIDTH], header=False, extra=[("BACKGROUND", (0, 0), (-1, -1), SOFT),
+                                                           ("LINEBEFORE", (0, 0), (0, -1), 4, tone)]),
               Spacer(1, 4 * mm),
               _kpis([("Distinct issues", len(issues), "problems to fix", ACCENT),
                      ("Fix first", urgent, "critical + high issues", TONE["HIGH"]),
-                     ("Total results", len(findings), "all scanner alerts", INK),
-                     ("Locations", locations, "pages or files", TONE["LOW"])]),
+                     ("Total results", len(findings), "all scanner alerts", ACCENT),
+                     ("Locations", locations, "pages or files", ACCENT)]),
               Spacer(1, 5 * mm), Paragraph("Results by severity", H2),
               _bars([(s.title(), by_severity[s], TONE[s]) for s in SEVERITIES])]
     owners = Counter(i["owner"] for i in issues)
@@ -189,7 +190,7 @@ def _action_plan(issues):
              Spacer(1, 3 * mm)]
     rows = [[Paragraph(h, HEAD) for h in ("ID", "Issue", "Severity", "Places", "Team", "Target")]]
     for i in issues:
-        rows.append([Paragraph(f'<a href="#{i["id"]}" color="#1d57b8">{i["id"]}</a>', SMALL),
+        rows.append([Paragraph(f'<a href="#{i["id"]}" color="#2c5282">{i["id"]}</a>', SMALL),
                      Paragraph(_text(i["title"]), SMALL), _badge(i["severity"]),
                      Paragraph(f"{len(i['locations']):,}", SMALL), Paragraph(i["owner"], SMALL),
                      Paragraph(TARGET[i["severity"]], SMALL)])
