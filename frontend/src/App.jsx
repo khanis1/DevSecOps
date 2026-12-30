@@ -37,7 +37,7 @@ function App(){
  useEffect(()=>{window.localStorage.setItem("sentinel_nav",collapsed?"collapsed":"open")},[collapsed]);
  useEffect(()=>{const close=e=>{if(e.key==="Escape"){setDetailFinding(null);setMobileNavOpen(false)}};window.addEventListener("keydown",close);return ()=>window.removeEventListener("keydown",close)},[]);
  const [lastScan,setLastScan]=useState(null),[apiError,setApiError]=useState("");
- const [intelligence,setIntelligence]=useState({summary:{},findings:[],correlations:[],attack_paths:[]});
+ const [intelligence,setIntelligence]=useState({summary:{},findings:[],correlations:[],attack_paths:[],assets:[]});
  const [apiToken,setApiToken]=useState(()=>window.sessionStorage.getItem("sentinel_api_token")||"");
  const apiFetch=(path,options={})=>fetch(api+path,{...options,headers:{...(options.headers||{}),...(apiToken?{Authorization:"Bearer "+apiToken}:{})}});
  const updateApiToken=input=>{const value=input.trim().replace(/^API_ACCESS_TOKEN\s*=\s*/,"").replace(/^["']+|["']+$/g,"");setApiToken(value);if(value)window.sessionStorage.setItem("sentinel_api_token",value);else window.sessionStorage.removeItem("sentinel_api_token")};
@@ -78,6 +78,9 @@ function App(){
  async function runDast(){setBusy(true);try{const response=await apiFetch("/api/v1/scans/dast",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({target_url:target,mode:activeDast?"active":"baseline",confirm_authorized:authorizedDast})});const started=await response.json();if(!response.ok)throw new Error(started.detail||"Could not queue DAST scan");notify("DAST job #"+started.job_id+" queued");const scan=await waitForJob(started.job_id);setLastScan(scan);notify(scanSummary(scan));await refresh()}catch(e){notify(e.message)}finally{setBusy(false)}}
  async function loadReviews(){try{const [owner,repo,number]=pr.split("/");const r=await apiFetch("/api/v1/reviews/github/"+owner+"/"+repo+"/"+number);const d=await r.json();if(!r.ok)throw new Error(d.detail||"Could not load PR reviews");setReviews(d.coderabbit_reviews||[]);notify("Loaded "+(d.coderabbit_reviews||[]).length+" CodeRabbit review comments")}catch(e){notify(e.message)}}
  async function updateFindingStatus(row,status){try{const payload={project:row.project,status};if(status==="Risk Accepted"){const expiry=window.prompt("Risk acceptance expiry date (YYYY-MM-DD):");if(!expiry)return;payload.risk_acceptance_until=expiry;payload.note=window.prompt("Document the compensating control / business justification:")||"";payload.assignee=window.prompt("Risk owner (name or team):")||"";}const response=await apiFetch("/api/v1/findings/"+encodeURIComponent(row.id),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});const data=await response.json();if(!response.ok)throw new Error(data.detail||"Finding update failed");setFindings(items=>items.map(item=>item.id===row.id&&item.project===row.project?{...item,status:data.status,assignee:data.assignee,triage_note:data.note,risk_acceptance_until:data.risk_acceptance_until}:item));notify("Finding status updated")}catch(error){notify(error.message)}}
+ async function updateAssetMetadata(asset,payload){
+  try{const response=await apiFetch("/api/v1/assets/"+asset.id,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});const data=await response.json();if(!response.ok)throw new Error(data.detail||"Asset metadata update failed");setIntelligence(current=>({...current,assets:current.assets.map(item=>item.id===asset.id?data:item)}));await refresh();notify("Asset context updated; risk scores recalculated")}catch(error){notify(error.message)}
+ }
  async function updateCorrelationStatus(group,status){
   let note=group.note||"",assignee=group.assignee||"";
   if(status==="false_positive"||status==="accepted_risk"){note=window.prompt("Document the analyst rationale:",note)||"";if(!note)return}
@@ -120,6 +123,17 @@ function App(){
    <Metric label="Correlation groups" value={intelligence.summary?.correlation_groups||0} change="Cross-scanner matches" icon={Sparkles} tone="warning"/>
    <Metric label="Candidate paths" value={intelligence.summary?.candidate_attack_paths||0} change="Analyst validation required" icon={Activity} tone="info"/>
   </div>
+  <section className="panel">
+   <div className="panel-heading"><div><h3>Asset context</h3><p>Set ownership, environment and exposure tags to improve contextual risk scoring.</p></div></div>
+   {(intelligence.assets||[]).length?(intelligence.assets||[]).map(asset=><article className="risk-card" key={asset.id}>
+    <div className="risk-card-heading"><div><b>{asset.identifier}</b><small>{asset.type} · Asset #{asset.id} · {asset.owner_team||"Unassigned"}</small></div><span className="risk-score">{asset.environment||"unknown"}</span></div>
+    <div className="risk-asset-controls"><label>Environment<select value={asset.environment||"development"} onChange={e=>updateAssetMetadata(asset,{environment:e.target.value})}><option value="development">Development</option><option value="test">Test</option><option value="staging">Staging</option><option value="production">Production</option></select></label>
+     <label className="toggle-row"><input type="checkbox" checked={!!asset.tags?.internet_facing} onChange={e=>updateAssetMetadata(asset,{tags:{internet_facing:e.target.checked}})}/> Internet-facing</label>
+     <label className="toggle-row"><input type="checkbox" checked={!!asset.tags?.critical_service} onChange={e=>updateAssetMetadata(asset,{tags:{critical_service:e.target.checked}})}/> Critical service</label>
+     <label>Owner team<input value={asset.owner_team||""} placeholder="e.g. Platform Security" onChange={e=>setIntelligence(current=>({...current,assets:current.assets.map(item=>item.id===asset.id?{...item,owner_team:e.target.value}:item)}))} onBlur={e=>updateAssetMetadata(asset,{owner_team:e.target.value})}/></label>
+    </div>
+   </article>):<div className="compact-empty">Assets appear here after a repository or DAST scan has been ingested.</div>}
+  </section>
   <section className="panel">
    <div className="panel-heading"><div><h3>Cross-scanner correlation</h3><p>Findings grouped by CVE, package/CWE or code identity within the same asset.</p></div><span className="live"><i/> EXPLAINABLE MATCHES</span></div>
    {(intelligence.correlations||[]).length?(intelligence.correlations||[]).map(group=><article className="risk-card" key={group.correlation_id}>
