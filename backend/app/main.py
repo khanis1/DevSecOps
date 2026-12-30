@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from datetime import date, datetime
 from typing import Literal
 from .scanners import run_repository_scans, run_zap_baseline, validate_dast_target
-from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, recover_interrupted_jobs, list_findings, update_finding_state, create_asset, list_assets, create_normalized_finding, list_normalized_findings)
+from .storage import (initialize, save_scan, list_scans, get_scan, create_job, update_job, get_job, list_jobs, list_findings, update_finding_state, create_asset, list_assets, create_normalized_finding, list_normalized_findings)
 from .reporting import build_security_report
 from .github_reviews import fetch_pull_request_reviews
 from .sarif import build_sarif
