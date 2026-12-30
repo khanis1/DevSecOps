@@ -198,9 +198,13 @@ def create_asset(asset_type: str, identifier: str, owner_team: str | None = None
                         owner_team=owner_team, environment=environment, tags=tags or {})
             db.add(row)
         else:
-            row.owner_team = owner_team
-            row.environment = environment
-            row.tags = tags or {}
+            # Scanner ingestion must not erase analyst-maintained asset context.
+            if owner_team is not None:
+                row.owner_team = owner_team
+            if environment is not None:
+                row.environment = environment
+            if tags is not None:
+                row.tags = tags
             row.last_seen = now
         db.commit()
         db.refresh(row)
@@ -351,4 +355,30 @@ def update_finding_correlation(correlation_id: str, status: str,
             "note": row.note,
             "active": row.active,
             "updated_at": row.updated_at.isoformat(),
+        }
+
+
+def update_asset_metadata(asset_id: int, payload: dict) -> dict | None:
+    from .models import Asset
+    initialize()
+    with _new_session() as db:
+        row = db.scalar(select(Asset).where(
+            Asset.id == asset_id, Asset.tenant_id == current_tenant()
+        ))
+        if row is None:
+            return None
+        if "environment" in payload:
+            row.environment = payload["environment"]
+        if "owner_team" in payload:
+            row.owner_team = payload["owner_team"]
+        if "tags" in payload:
+            row.tags = {**(row.tags or {}), **payload["tags"]}
+        row.last_seen = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(row)
+        return {
+            "id": row.id, "type": row.type, "identifier": row.identifier,
+            "owner_team": row.owner_team, "environment": row.environment,
+            "tags": row.tags, "first_seen": row.first_seen.isoformat(),
+            "last_seen": row.last_seen.isoformat(),
         }
