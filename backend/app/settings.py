@@ -73,8 +73,12 @@ def _read_encrypted_payload():
             with _connect() as legacy_db:
                 legacy = legacy_db.execute("SELECT payload FROM app_settings WHERE id=1").fetchone()
             if legacy:
-                _write_encrypted_payload(legacy[0])
-                return legacy[0]
+                _write_encrypted_payload(legacy[0], only_if_absent=True)
+                with SessionLocal() as session:
+                    migrated = session.scalar(select(TenantIntegrationSettings).where(
+                        TenantIntegrationSettings.tenant_id == current_tenant()
+                    ))
+                    return bytes(migrated.payload) if migrated is not None else legacy[0]
         return None
     if not DB_PATH.exists():
         return None
@@ -83,20 +87,26 @@ def _read_encrypted_payload():
     return row[0] if row else None
 
 
-def _write_encrypted_payload(payload: bytes):
+def _write_encrypted_payload(payload: bytes, only_if_absent: bool = False):
     if os.getenv("DATABASE_URL"):
-        from sqlalchemy import select
         from .db import SessionLocal, current_tenant
         from .models import TenantIntegrationSettings
+        now = datetime.now(timezone.utc)
         with SessionLocal() as session:
-            row = session.scalar(select(TenantIntegrationSettings).where(
-                TenantIntegrationSettings.tenant_id == current_tenant()
-            ))
-            if row is None:
-                session.add(TenantIntegrationSettings(tenant_id=current_tenant(), payload=payload))
+            values = {"tenant_id": current_tenant(), "payload": payload, "updated_at": now}
+            if session.bind.dialect.name == "postgresql":
+                from sqlalchemy.dialects.postgresql import insert
             else:
-                row.payload = payload
-                row.updated_at = datetime.now(timezone.utc)
+                from sqlalchemy.dialects.sqlite import insert
+            statement = insert(TenantIntegrationSettings).values(**values)
+            if only_if_absent:
+                statement = statement.on_conflict_do_nothing(index_elements=["tenant_id"])
+            else:
+                statement = statement.on_conflict_do_update(
+                    index_elements=["tenant_id"],
+                    set_={"payload": payload, "updated_at": now},
+                )
+            session.execute(statement)
             session.commit()
         return
     with _connect() as db:
