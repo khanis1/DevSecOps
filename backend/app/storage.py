@@ -183,3 +183,80 @@ def update_finding_state(project: str, finding_id: str, status: str, assignee: s
         return {"project": row.project, "finding_id": row.finding_id, "status": row.status,
                 "assignee": row.assignee, "note": row.note,
                 "risk_acceptance_until": row.risk_acceptance_until, "updated_at": row.updated_at.isoformat()}
+
+
+def create_asset(asset_type: str, identifier: str, owner_team: str | None = None,
+                 environment: str | None = None, tags: dict | None = None) -> dict:
+    from .models import Asset
+    initialize()
+    with _new_session() as db:
+        row = db.scalar(select(Asset).where(Asset.tenant_id == current_tenant(),
+            Asset.type == asset_type, Asset.identifier == identifier))
+        now = datetime.now(timezone.utc)
+        if row is None:
+            row = Asset(tenant_id=current_tenant(), type=asset_type, identifier=identifier,
+                        owner_team=owner_team, environment=environment, tags=tags or {})
+            db.add(row)
+        else:
+            row.owner_team = owner_team
+            row.environment = environment
+            row.tags = tags or {}
+            row.last_seen = now
+        db.commit()
+        db.refresh(row)
+        return {"id": row.id, "type": row.type, "identifier": row.identifier,
+                "owner_team": row.owner_team, "environment": row.environment, "tags": row.tags,
+                "first_seen": row.first_seen.isoformat(), "last_seen": row.last_seen.isoformat()}
+
+
+def list_assets(limit: int = 500) -> list[dict]:
+    from .models import Asset
+    initialize()
+    with _new_session() as db:
+        rows = db.scalars(select(Asset).where(Asset.tenant_id == current_tenant())
+                          .order_by(Asset.id.desc()).limit(max(1, min(int(limit), 2000)))).all()
+        return [{"id": r.id, "type": r.type, "identifier": r.identifier, "owner_team": r.owner_team,
+                 "environment": r.environment, "tags": r.tags, "first_seen": r.first_seen.isoformat(),
+                 "last_seen": r.last_seen.isoformat()} for r in rows]
+
+
+def create_normalized_finding(payload: dict) -> dict:
+    from .models import Asset, Finding
+    initialize()
+    with _new_session() as db:
+        asset = db.scalar(select(Asset).where(Asset.id == payload["asset_id"],
+                                              Asset.tenant_id == current_tenant()))
+        if asset is None:
+            raise ValueError("Asset was not found in this tenant.")
+        row = db.scalar(select(Finding).where(Finding.tenant_id == current_tenant(),
+                                              Finding.fingerprint == payload["fingerprint"]))
+        now = datetime.now(timezone.utc)
+        if row is None:
+            row = Finding(tenant_id=current_tenant(), **payload)
+            db.add(row)
+        else:
+            row.last_seen = now
+            row.raw_evidence = payload.get("raw_evidence") or {}
+        db.commit()
+        db.refresh(row)
+        return normalized_finding_dict(row)
+
+
+def normalized_finding_dict(row) -> dict:
+    return {"id": row.id, "asset_id": row.asset_id, "scanner": row.scanner, "rule_id": row.rule_id,
+            "title": row.title, "description": row.description, "severity": row.severity,
+            "cvss_vector": row.cvss_vector, "cwe": row.cwe, "file_path": row.file_path, "line": row.line,
+            "package": row.package, "version": row.version, "fixed_version": row.fixed_version,
+            "first_seen": row.first_seen.isoformat(), "last_seen": row.last_seen.isoformat(),
+            "status": row.status, "owner": row.owner,
+            "sla_due": row.sla_due.isoformat() if row.sla_due else None,
+            "raw_evidence": row.raw_evidence, "fingerprint": row.fingerprint}
+
+
+def list_normalized_findings(limit: int = 1000) -> list[dict]:
+    from .models import Finding
+    initialize()
+    with _new_session() as db:
+        rows = db.scalars(select(Finding).where(Finding.tenant_id == current_tenant())
+                          .order_by(Finding.last_seen.desc()).limit(max(1, min(int(limit), 5000)))).all()
+        return [normalized_finding_dict(row) for row in rows]
