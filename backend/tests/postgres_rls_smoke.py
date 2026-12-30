@@ -6,6 +6,9 @@ import psycopg
 def main():
     with psycopg.connect(os.environ["DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://")) as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            role = cur.fetchone()
+            assert role == (False, False), f"RLS smoke test must use a non-superuser, non-BYPASSRLS role; got {role}"
             cur.execute("SELECT set_config('sentinel.tenant_id', 'rls-tenant-a', true)")
             cur.execute(
                 "INSERT INTO assets (tenant_id, type, identifier, tags, first_seen, last_seen) "

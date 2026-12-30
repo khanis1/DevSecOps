@@ -1,0 +1,39 @@
+from app import main, storage
+
+
+def test_scan_output_is_ingested_into_normalized_inventory(configured_settings, monkeypatch):
+    monkeypatch.setattr(storage, "DB_PATH", configured_settings.DB_PATH)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    results = [{
+        "scanner": "trivy",
+        "status": "completed",
+        "findings": [{
+            "id": "stable-trivy-id",
+            "scanner": "trivy",
+            "category": "SCA",
+            "severity": "HIGH",
+            "title": "Example vulnerable dependency",
+            "description": "A dependency has a known CVE.",
+            "rule_id": "CVE-2026-12345",
+            "cve": "CVE-2026-12345",
+            "package": "example-package",
+            "installed_version": "1.0.0",
+            "fixed_version": "1.0.1",
+            "references": ["https://example.invalid/advisory"],
+        }],
+    }]
+
+    count = main._ingest_normalized_findings("https://gitlab.example/acme/app", results)
+    assert count == 1
+    assets = storage.list_assets()
+    findings = storage.list_normalized_findings()
+    assert len(assets) == 1
+    assert assets[0]["identifier"] == "https://gitlab.example/acme/app"
+    assert len(findings) == 1
+    assert findings[0]["scanner"] == "trivy"
+    assert findings[0]["package"] == "example-package"
+    assert findings[0]["raw_evidence"]["cve"] == "CVE-2026-12345"
+
+    # Re-ingestion of the same stable scanner finding updates one record, not duplicates.
+    assert main._ingest_normalized_findings("https://gitlab.example/acme/app", results) == 1
+    assert len(storage.list_normalized_findings()) == 1

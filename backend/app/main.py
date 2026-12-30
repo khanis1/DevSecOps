@@ -25,6 +25,7 @@ from .jobs import submit_job
 from .celery_app import celery_app
 from .correlation import build_finding_intelligence
 import json
+import hashlib
 
 app = FastAPI(title="Sentinel DevSecOps API", version="2.1.0",
               description="Unified SAST, SCA, secrets, DAST, quality and pull-request review orchestration.")
@@ -388,6 +389,52 @@ def scan_detail(scan_id: int):
         raise HTTPException(status_code=404, detail="Scan not found.")
     return item
 
+def _ingest_normalized_findings(project: str, results: list[dict], asset_type: str = "repo") -> int:
+    """Persist scanner output into the tenant-scoped asset/finding inventory."""
+    asset = create_asset(asset_type, project)
+    accepted = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"}
+    ingested = 0
+    for scanner_result in results:
+        scanner_name = str(scanner_result.get("scanner") or "unknown")[:64]
+        for finding in scanner_result.get("findings") or []:
+            scanner = str(finding.get("scanner") or scanner_name)[:64]
+            stable_id = finding.get("id") or hashlib.sha256(
+                json.dumps(finding, sort_keys=True, default=str).encode()
+            ).hexdigest()
+            fingerprint = hashlib.sha256(
+                f"{asset_type}:{project}:{scanner}:{stable_id}".encode()
+            ).hexdigest()
+            severity = str(finding.get("severity") or "UNKNOWN").upper()
+            if severity not in accepted:
+                severity = "INFO"
+            line = finding.get("line")
+            if not isinstance(line, int) or line < 1:
+                line = None
+            evidence = {
+                key: finding.get(key)
+                for key in ("cve", "url", "references", "category", "remediation")
+                if finding.get(key) is not None
+            }
+            create_normalized_finding({
+                "asset_id": asset["id"],
+                "scanner": scanner,
+                "rule_id": finding.get("rule_id"),
+                "title": str(finding.get("title") or "Untitled finding")[:1000],
+                "description": finding.get("description"),
+                "severity": severity,
+                "file_path": finding.get("file_path"),
+                "line": line,
+                "package": finding.get("package"),
+                "version": finding.get("installed_version") or finding.get("version"),
+                "fixed_version": finding.get("fixed_version"),
+                "status": "open",
+                "raw_evidence": evidence,
+                "fingerprint": fingerprint,
+            })
+            ingested += 1
+    return ingested
+
+
 def _execute_repository_job(job_id: int, payload: dict):
     update_job(job_id, "running")
     try:
@@ -407,6 +454,12 @@ def _execute_repository_job(job_id: int, payload: dict):
         project_name = request.repository_url or str(Path(request.repository_path).resolve())
         scan_status = "completed" if all(result.status == "completed" for result in results) else "partial"
         scan_id = save_scan(project_name, request.branch or "", scan_status, serialized)
+        try:
+            _ingest_normalized_findings(project_name, serialized, "repo")
+        except Exception as ingest_error:
+            update_job(job_id, "partial", scan_id=scan_id,
+                       error=f"Scan completed but normalized finding ingestion failed: {str(ingest_error)[:800]}")
+            return
         update_job(job_id, "partial" if scan_status == "partial" else "succeeded", scan_id=scan_id)
     except Exception as exc:
         update_job(job_id, "failed", error=str(exc)[:1000])
@@ -445,7 +498,14 @@ def _execute_dast_job(job_id: int, payload: dict):
         result = run_zap_baseline(request.target_url, active=request.mode == "active")
         if result.status == "failed":
             raise RuntimeError(result.error or "DAST scanner failed.")
-        scan_id = save_scan(request.target_url, "", result.status, [result.to_dict()])
+        serialized = [result.to_dict()]
+        scan_id = save_scan(request.target_url, "", result.status, serialized)
+        try:
+            _ingest_normalized_findings(request.target_url, serialized, "host")
+        except Exception as ingest_error:
+            update_job(job_id, "partial", scan_id=scan_id,
+                       error=f"DAST completed but normalized finding ingestion failed: {str(ingest_error)[:800]}")
+            return
         update_job(job_id, "partial" if result.status == "partial" else "succeeded", scan_id=scan_id)
     except Exception as exc:
         update_job(job_id, "failed", error=str(exc)[:1000])

@@ -67,7 +67,7 @@ jobs:
         image: postgres:16-alpine
         env:
           POSTGRES_DB: sentinel
-          POSTGRES_USER: sentinel
+          POSTGRES_USER: sentinel_admin
           POSTGRES_PASSWORD: sentinel
         ports:
           - 5432:5432
@@ -87,9 +87,17 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - run: python -m pip install -r requirements.txt
-      - name: Apply PostgreSQL migrations
+      - name: Create restricted application role
         env:
-          DATABASE_URL: postgresql+psycopg://sentinel:sentinel@localhost:5432/sentinel
+          PGPASSWORD: sentinel
+        run: |
+          psql -h localhost -U sentinel_admin -d sentinel -v app_password=sentinel_app_ci <<'SQL'
+          SELECT format('CREATE ROLE sentinel_app LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS', :'app_password') \\gexec
+          ALTER DATABASE sentinel OWNER TO sentinel_app;
+          SQL
+      - name: Apply PostgreSQL migrations and verify tenant isolation
+        env:
+          DATABASE_URL: postgresql+psycopg://sentinel_app:sentinel_app_ci@localhost:5432/sentinel
         run: |
           alembic upgrade head
           python tests/postgres_rls_smoke.py
