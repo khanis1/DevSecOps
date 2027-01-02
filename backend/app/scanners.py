@@ -92,7 +92,7 @@ def _run_json(scanner, command, cwd, timeout=600):
 
 def run_semgrep(root):
     try:
-        configs = [item.strip() for item in os.getenv("SEMGREP_CONFIGS", "p/default").split(",") if item.strip()]
+        configs = [item.strip() for item in os.getenv("SEMGREP_CONFIGS", "p/default,p/security-audit,p/owasp-top-ten").split(",") if item.strip()]
         # "auto" requires telemetry and always fails with --metrics=off.
         configs = list(dict.fromkeys("p/default" if item == "auto" else item for item in configs))
         builtin_rules = Path(__file__).resolve().parent.parent / "rules" / "semgrep" / "sentinel-python.yml"
@@ -109,13 +109,35 @@ def run_semgrep(root):
 
         status, warning = "completed", None
         try:
-            data,stderr,duration=execute(configs + local)
-        except Exception as exc:
-            if not configs or not local:
-                raise
-            data,stderr,duration=execute(local)
-            status = "partial"
-            warning = f"Rule packs {', '.join(configs)} failed, so only built-in rules ran. {str(exc)[-600:]}"
+            data, stderr, duration = execute(configs + local)
+        except Exception as combined_error:
+            # A single unavailable registry pack must not discard findings from
+            # the other packs. Retry each pack independently and retain every
+            # successful result, including the built-in Sentinel rules.
+            data = {"results": []}
+            duration = 0.0
+            failures = []
+            successful_packs = 0
+            for config in configs:
+                try:
+                    partial, partial_stderr, elapsed = execute([config] + local)
+                    duration += elapsed
+                    data["results"].extend(partial.get("results", []))
+                    successful_packs += 1
+                except Exception as exc:
+                    failures.append(f"{config}: {str(exc)[-400:]}")
+            if not successful_packs:
+                raise RuntimeError(
+                    f"All Semgrep rule packs failed. Combined run: {str(combined_error)[-400:]}; "
+                    + "; ".join(failures)
+                ) from combined_error
+            status = "partial" if failures else "completed"
+            warning = ("Some Semgrep rule packs failed: " + "; ".join(failures)) if failures else None
+            unique = {}
+            for item in data["results"]:
+                key = (item.get("check_id"), item.get("path"), (item.get("start") or {}).get("line"))
+                unique[key] = item
+            data["results"] = list(unique.values())
         findings=[]
         for item in data.get("results",[]):
             extra=item.get("extra",{}); meta=extra.get("metadata",{})
@@ -304,16 +326,31 @@ def _dast_scope_regex(target: str) -> str:
     return f"^{re.escape(parsed.scheme)}://{host_pattern}{port_pattern}(?:/.*)?$"
 
 
-def run_zap_baseline(target, active=False, ajax_spider=False):
+def _dast_active_timeout_seconds():
+    try:
+        configured = int(os.getenv("DAST_ACTIVE_TIMEOUT_SECONDS", "3600"))
+    except ValueError as exc:
+        raise ValueError("DAST_ACTIVE_TIMEOUT_SECONDS must be an integer.") from exc
+    return max(300, min(configured, 4200))
+
+
+def run_zap_baseline(target, active=False, ajax_spider=False, progress_callback=None):
     started = time.monotonic()
     base = os.getenv("ZAP_API_URL", "http://zap:8080").rstrip("/")
     key = os.getenv("ZAP_API_KEY", "")
     context_name = None
+    def report(message):
+        if progress_callback:
+            try:
+                progress_callback(message)
+            except Exception:
+                pass
     try:
         target = validate_dast_target(target)
         scope_regex = _dast_scope_regex(target)
         context_name = "sentinel-" + __import__("uuid").uuid4().hex[:12]
 
+        report("DAST: connecting to OWASP ZAP")
         with httpx.Client(timeout=20) as client:
             ready_deadline = time.monotonic() + 90
             while time.monotonic() < ready_deadline:
@@ -339,6 +376,7 @@ def run_zap_baseline(target, active=False, ajax_spider=False):
             )
             included.raise_for_status()
 
+            report("DAST: crawling in-scope application routes")
             spider = client.get(
                 base + "/JSON/spider/action/scan/",
                 params={
@@ -365,6 +403,7 @@ def run_zap_baseline(target, active=False, ajax_spider=False):
                 raise RuntimeError("ZAP spider scan timed out.")
 
             if ajax_spider:
+                report("DAST: discovering JavaScript routes with AJAX Spider")
                 ajax_start = client.get(
                     base + "/JSON/ajaxSpider/action/scan/",
                     params={"apikey": key, "url": target, "inScopeOnly": "true",
@@ -386,7 +425,8 @@ def run_zap_baseline(target, active=False, ajax_spider=False):
                     finally:
                         raise RuntimeError("ZAP AJAX spider timed out.")
 
-            passive_deadline = time.monotonic() + 180
+            report("DAST: waiting for passive analysis")
+            passive_deadline = time.monotonic() + 300
             while time.monotonic() < passive_deadline:
                 state = client.get(
                     base + "/JSON/pscan/view/recordsToScan/", params={"apikey": key}
@@ -401,6 +441,7 @@ def run_zap_baseline(target, active=False, ajax_spider=False):
                     raise RuntimeError(
                         "Active DAST is disabled. Set DAST_ACTIVE_ENABLED=true only after approving the target and test window."
                     )
+                report("DAST: active attack simulation started")
                 active_response = client.get(
                     base + "/JSON/ascan/action/scan/",
                     params={
@@ -412,19 +453,32 @@ def run_zap_baseline(target, active=False, ajax_spider=False):
                 active_id = active_response.json().get("scan")
                 if active_id is None:
                     raise RuntimeError("ZAP did not start the active scan.")
-                active_deadline = time.monotonic() + 900
+                active_timeout = _dast_active_timeout_seconds()
+                active_deadline = time.monotonic() + active_timeout
+                last_progress_report = 0.0
+                last_status = 0
                 while time.monotonic() < active_deadline:
                     state = client.get(
                         base + "/JSON/ascan/view/status/",
                         params={"apikey": key, "scanId": active_id},
                     )
                     state.raise_for_status()
-                    if int(state.json().get("status", 0)) >= 100:
+                    last_status = int(state.json().get("status", 0))
+                    if last_status >= 100:
                         break
+                    now = time.monotonic()
+                    if now - last_progress_report >= 15:
+                        report(f"DAST: active scan in progress ({last_status}%)")
+                        last_progress_report = now
                     time.sleep(3)
                 else:
-                    raise RuntimeError("ZAP active scan timed out.")
+                    raise RuntimeError(
+                        f"ZAP active scan exceeded its configured {active_timeout}-second deadline "
+                        f"(last reported progress: {last_status}%). Increase DAST_ACTIVE_TIMEOUT_SECONDS "
+                        "only after reviewing target size and the approved test window."
+                    )
 
+            report("DAST: collecting and normalizing ZAP alerts")
             alerts = client.get(
                 base + "/JSON/alert/view/alerts/",
                 params={"apikey": key, "baseurl": target, "start": "0", "count": "5000"},

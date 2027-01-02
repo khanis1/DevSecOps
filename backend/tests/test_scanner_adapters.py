@@ -82,3 +82,30 @@ def test_bandit_json_normalization(tmp_path, monkeypatch):
     assert finding.file_path == "src/crypto.py"
     assert finding.line == 42
     assert "bandit" in str(finding.to_dict()).lower()
+
+
+def test_semgrep_keeps_successful_rule_packs_when_one_registry_pack_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("SEMGREP_CONFIGS", "p/default,p/security-audit,p/owasp-top-ten")
+    calls = []
+
+    def fake_run(scanner, command, cwd, timeout=600):
+        configs = [command[index + 1] for index, value in enumerate(command[:-1]) if value == "--config"]
+        calls.append(configs)
+        if len(calls) == 1:
+            raise RuntimeError("one registry pack could not be resolved")
+        config = configs[0]
+        return {"results": [{
+            "check_id": config + ".sample-rule",
+            "path": "src/app.py",
+            "start": {"line": len(calls)},
+            "extra": {"message": "Security rule matched", "severity": "WARNING"},
+        }]}, "", 0.5
+
+    monkeypatch.setattr(scanners, "_run_json", fake_run)
+    result = scanners.run_semgrep(tmp_path)
+    assert result.status == "completed"
+    assert len(result.findings) == 3
+    assert {finding.rule_id for finding in result.findings} == {
+        "p/default.sample-rule", "p/security-audit.sample-rule", "p/owasp-top-ten.sample-rule"
+    }
+    assert len(calls) == 4
