@@ -51,3 +51,22 @@ def test_dast_request_supports_optional_ajax_spider():
     assert request.ajax_spider is False
     enabled = DastScanRequest(target_url="https://staging.example.com", ajax_spider=True)
     assert enabled.ajax_spider is True
+
+
+def test_dast_active_timeout_is_configurable_and_bounded(monkeypatch):
+    from app.scanners import _dast_active_timeout_seconds
+
+    monkeypatch.setenv("DAST_ACTIVE_TIMEOUT_SECONDS", "7200")
+    assert _dast_active_timeout_seconds() == 7200
+    monkeypatch.setenv("DAST_ACTIVE_TIMEOUT_SECONDS", "10")
+    assert _dast_active_timeout_seconds() == 300
+    monkeypatch.setenv("DAST_ACTIVE_TIMEOUT_SECONDS", "99999")
+    assert _dast_active_timeout_seconds() == 14400
+
+
+def test_dast_active_timeout_rejects_non_integer_configuration(monkeypatch):
+    from app.scanners import _dast_active_timeout_seconds
+
+    monkeypatch.setenv("DAST_ACTIVE_TIMEOUT_SECONDS", "unlimited")
+    with pytest.raises(ValueError, match="must be an integer"):
+        _dast_active_timeout_seconds()
