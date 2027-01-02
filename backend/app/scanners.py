@@ -109,13 +109,35 @@ def run_semgrep(root):
 
         status, warning = "completed", None
         try:
-            data,stderr,duration=execute(configs + local)
-        except Exception as exc:
-            if not configs or not local:
-                raise
-            data,stderr,duration=execute(local)
-            status = "partial"
-            warning = f"Rule packs {', '.join(configs)} failed, so only built-in rules ran. {str(exc)[-600:]}"
+            data, stderr, duration = execute(configs + local)
+        except Exception as combined_error:
+            # A single unavailable registry pack must not discard findings from
+            # the other packs. Retry each pack independently and retain every
+            # successful result, including the built-in Sentinel rules.
+            data = {"results": []}
+            duration = 0.0
+            failures = []
+            successful_packs = 0
+            for config in configs:
+                try:
+                    partial, partial_stderr, elapsed = execute([config] + local)
+                    duration += elapsed
+                    data["results"].extend(partial.get("results", []))
+                    successful_packs += 1
+                except Exception as exc:
+                    failures.append(f"{config}: {str(exc)[-400:]}")
+            if not successful_packs:
+                raise RuntimeError(
+                    f"All Semgrep rule packs failed. Combined run: {str(combined_error)[-400:]}; "
+                    + "; ".join(failures)
+                ) from combined_error
+            status = "partial" if failures else "completed"
+            warning = ("Some Semgrep rule packs failed: " + "; ".join(failures)) if failures else None
+            unique = {}
+            for item in data["results"]:
+                key = (item.get("check_id"), item.get("path"), (item.get("start") or {}).get("line"))
+                unique[key] = item
+            data["results"] = list(unique.values())
         findings=[]
         for item in data.get("results",[]):
             extra=item.get("extra",{}); meta=extra.get("metadata",{})
@@ -304,6 +326,14 @@ def _dast_scope_regex(target: str) -> str:
     return f"^{re.escape(parsed.scheme)}://{host_pattern}{port_pattern}(?:/.*)?$"
 
 
+def _dast_active_timeout_seconds():
+    try:
+        configured = int(os.getenv("DAST_ACTIVE_TIMEOUT_SECONDS", "3600"))
+    except ValueError as exc:
+        raise ValueError("DAST_ACTIVE_TIMEOUT_SECONDS must be an integer.") from exc
+    return max(300, min(configured, 14400))
+
+
 def run_zap_baseline(target, active=False, ajax_spider=False, progress_callback=None):
     started = time.monotonic()
     base = os.getenv("ZAP_API_URL", "http://zap:8080").rstrip("/")
@@ -423,7 +453,7 @@ def run_zap_baseline(target, active=False, ajax_spider=False, progress_callback=
                 active_id = active_response.json().get("scan")
                 if active_id is None:
                     raise RuntimeError("ZAP did not start the active scan.")
-                active_timeout = max(300, min(int(os.getenv("DAST_ACTIVE_TIMEOUT_SECONDS", "3600")), 14400))
+                active_timeout = _dast_active_timeout_seconds()
                 active_deadline = time.monotonic() + active_timeout
                 last_progress_report = 0.0
                 last_status = 0
