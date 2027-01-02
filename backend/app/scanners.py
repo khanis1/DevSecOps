@@ -331,7 +331,7 @@ def _dast_active_timeout_seconds():
         configured = int(os.getenv("DAST_ACTIVE_TIMEOUT_SECONDS", "3600"))
     except ValueError as exc:
         raise ValueError("DAST_ACTIVE_TIMEOUT_SECONDS must be an integer.") from exc
-    return max(300, min(configured, 14400))
+    return max(300, min(configured, 4200))
 
 
 def run_zap_baseline(target, active=False, ajax_spider=False, progress_callback=None):
