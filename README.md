@@ -40,7 +40,7 @@ docker compose up --build
 
 You can either paste an HTTPS/SSH repository URL in the dashboard for a managed clone, or place a local checkout in `workspace/` and provide its container path, for example `/workspace/my-project`. Remote Git hosts are restricted by `GIT_ALLOWED_HOSTS` (default: github.com, gitlab.com, bitbucket.org). Remote scans clone the complete history so Gitleaks can inspect historical commits; large repositories may take longer. For private GitHub repositories, set `GITHUB_TOKEN` to a fine-grained token with repository contents read access. The same token can be used to read CodeRabbit PR review comments.
 
-The backend image installs Semgrep, Gitleaks, Trivy, Ruff and Radon. PostgreSQL stores scan/job data, Redis brokers Celery work, and the dedicated worker executes scanners outside the FastAPI request process. OWASP ZAP runs as a separate service. The API container is not given access to the Docker socket.
+The backend image installs Semgrep, Bandit, Gitleaks, Trivy, Ruff and Radon. PostgreSQL stores scan/job data, Redis brokers Celery work, and the dedicated worker executes scanners outside the FastAPI request process. OWASP ZAP runs as a separate service. The API container is not given access to the Docker socket.
 
 ## DAST authorization and network safety
 
@@ -135,13 +135,13 @@ When `API_ACCESS_TOKEN` is set, API routes and OpenAPI documentation require `Au
 
 ## Scan jobs and finding lifecycle
 
-Repository and DAST scans are submitted as background jobs. The API returns a `job_id` immediately; query `GET /api/v1/jobs/{job_id}` for queued/running/completed/failed/interrupted state. Worker concurrency and queue capacity are controlled with `SCAN_WORKERS` and `SCAN_QUEUE_SIZE` (limits apply per API process). Celery workers are separate from API processes. Configure worker concurrency and time limits in the deployment environment. Jobs and scan history are persisted in PostgreSQL. Celery retains queued tasks across API restarts; running jobs are marked failed during API startup recovery if they were not completed.
+Repository and DAST scans are submitted as background jobs. The API returns a `job_id` immediately; query `GET /api/v1/jobs/{job_id}` for queued/running/completed/failed/interrupted state. Worker concurrency and queue capacity are controlled with `SCAN_WORKERS` and `SCAN_QUEUE_SIZE` (limits apply per API process). Celery workers are separate from API processes. Configure worker concurrency and time limits in the deployment environment. Active ZAP scans default to a 60-minute deadline (`DAST_ACTIVE_TIMEOUT_SECONDS=3600`), with Celery soft/hard limits of 5200/5400 seconds. Increase these only for approved test windows and appropriately sized worker capacity. The Scan Jobs view displays current ZAP stage and active-scan percentage. Jobs and scan history are persisted in PostgreSQL. Celery retains queued tasks across API restarts; running jobs are marked failed during API startup recovery if they were not completed.
 
 Trivy also attempts a CycloneDX SBOM export; the Reports page exposes an SBOM download when that artifact is available. License findings are normalized separately from CVE findings. Findings are available through `GET /api/v1/findings`. Use `PATCH /api/v1/findings/{finding_id}` to update status, assignee, and triage notes. Supported statuses are Open, In Progress, Resolved, False Positive, and Risk Accepted. Risk acceptance requires a current/future expiry date and a documented owner/justification from the dashboard. Triage state is keyed by project and finding ID, and survives subsequent scans.
 
 ## SAST rule configuration
 
-Semgrep rules are configured through `SEMGREP_CONFIGS`, a comma-separated list of registry packs or local rule paths. The default is `p/default` (built-in rules always run, and alone if the registry is unreachable); production teams should pin and review the rule packs used by their CI policy rather than relying indefinitely on a moving automatic ruleset. Semgrep metrics are disabled for scanner execution.
+Semgrep rules are configured through `SEMGREP_CONFIGS`, a comma-separated list of registry packs or local rule paths. The default is `p/default,p/security-audit,p/owasp-top-ten` (built-in Sentinel rules always run; if a registry pack is unavailable, successful packs are retained and the scan is marked partial); production teams should pin and review the rule packs used by their CI policy rather than relying indefinitely on a moving automatic ruleset. Semgrep metrics are disabled for scanner execution.
 
 The platform also ships a small reviewed Python security ruleset at `backend/rules/semgrep/sentinel-python.yml` covering high-risk subprocess shell execution, disabled TLS verification, unverified SSL contexts, and dynamic `eval`. These are baseline patterns, not a replacement for application-specific taint rules or manual review.
 
