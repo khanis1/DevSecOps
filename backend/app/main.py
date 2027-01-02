@@ -612,6 +612,59 @@ def scan_job_detail(job_id: int):
     scan = get_scan(item["scan_id"]) if item.get("scan_id") else None
     return {"job": item, "scan": scan}
 
+@app.post("/api/v1/jobs/{job_id}/rerun", status_code=202)
+def rerun_scan_job(job_id: int):
+    """Create a new job from a failed job's validated original request."""
+    previous = get_job(job_id)
+    if previous is None:
+        raise HTTPException(status_code=404, detail="Scan job not found.")
+    if previous["status"] not in {"failed", "rejected", "interrupted"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only failed, rejected or interrupted jobs can be rerun (current state: {previous['status']}).",
+        )
+    payload = previous.get("request") or {}
+    if previous["kind"] == "repository":
+        try:
+            request = RepoScanRequest.model_validate(payload)
+            if bool(request.repository_url) == bool(request.repository_path):
+                raise ValueError("Stored repository request is invalid.")
+            if not request.scanners or any(
+                name not in {"semgrep", "bandit", "gitleaks", "trivy", "ruff", "radon"}
+                for name in request.scanners
+            ):
+                raise ValueError("Stored scanner selection is invalid.")
+            if request.repository_url:
+                _validate_git_url(request.repository_url)
+            else:
+                allowed_root = Path(os.getenv("SCAN_WORKSPACE", "/workspace")).resolve()
+                source = Path(request.repository_path).resolve()
+                if not source.is_dir() or not source.is_relative_to(allowed_root):
+                    raise ValueError("Stored repository path is no longer available under SCAN_WORKSPACE.")
+            new_id = create_job("repository", previous["project"], request.model_dump())
+            task_id = submit_job(_execute_repository_job, new_id, request.model_dump())
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=f"Cannot rerun stored repository request: {exc}") from exc
+    elif previous["kind"] == "dast":
+        try:
+            request = DastScanRequest.model_validate(payload)
+            validate_dast_target(request.target_url)
+            if request.mode == "active" and os.getenv("DAST_ACTIVE_ENABLED", "false").lower() != "true":
+                raise HTTPException(status_code=403, detail="Active DAST is disabled by the platform operator.")
+            if request.mode == "active" and not request.confirm_authorized:
+                raise HTTPException(status_code=400, detail="Explicit authorization confirmation is required for active DAST.")
+            new_id = create_job("dast", previous["project"], request.model_dump())
+            task_id = submit_job(_execute_dast_job, new_id, request.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Cannot rerun stored DAST request: {exc}") from exc
+    else:
+        raise HTTPException(status_code=400, detail=f"Rerun is not supported for job type '{previous['kind']}'.")
+    if not task_id:
+        update_job(new_id, "failed", error="Scan queue is unavailable.")
+        raise HTTPException(status_code=503, detail="Scan queue is unavailable. Retry shortly.")
+    update_job(new_id, "queued", task_id=task_id)
+    return {"job_id": new_id, "task_id": task_id, "status": "queued", "rerun_of": job_id}
+
 @app.post("/api/v1/jobs/{job_id}/cancel")
 def cancel_scan_job(job_id: int):
     item = get_job(job_id)
