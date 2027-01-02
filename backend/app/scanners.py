@@ -446,10 +446,26 @@ def run_zap_baseline(target, active=False, ajax_spider=False, progress_callback=
                     base + "/JSON/ascan/action/scan/",
                     params={
                         "apikey": key, "url": target, "recurse": "true",
-                        "inScopeOnly": "true", "contextId": created.json()["contextId"],
+                        # When contextId is supplied, ZAP uses that context's
+                        # scope and ignores inScopeOnly. Omitting the redundant
+                        # flag avoids relying on global-scope semantics.
+                        "contextId": created.json()["contextId"],
                     },
                 )
-                active_response.raise_for_status()
+                if active_response.is_error:
+                    try:
+                        error_payload = active_response.json()
+                        zap_detail = (
+                            error_payload.get("message")
+                            or error_payload.get("detail")
+                            or active_response.text
+                        )
+                    except ValueError:
+                        zap_detail = active_response.text
+                    raise RuntimeError(
+                        f"ZAP rejected active-scan startup (HTTP {active_response.status_code}): "
+                        f"{str(zap_detail)[:1200]}"
+                    )
                 active_id = active_response.json().get("scan")
                 if active_id is None:
                     raise RuntimeError("ZAP did not start the active scan.")
