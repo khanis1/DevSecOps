@@ -54,7 +54,7 @@ services:
       TENANT_API_TOKENS: ${TENANT_API_TOKENS:-}
       DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-default}
       APP_ENV: ${APP_ENV:-development}
-      SEMGREP_CONFIGS: ${SEMGREP_CONFIGS:-p/default}
+      SEMGREP_CONFIGS: ${SEMGREP_CONFIGS:-p/default,p/security-audit,p/owasp-top-ten}
     volumes:
       - ./workspace:/workspace:ro
       - sentinel-data:/data
