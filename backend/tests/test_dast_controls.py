@@ -61,7 +61,7 @@ def test_dast_active_timeout_is_configurable_and_bounded(monkeypatch):
     monkeypatch.setenv("DAST_ACTIVE_TIMEOUT_SECONDS", "10")
     assert _dast_active_timeout_seconds() == 300
     monkeypatch.setenv("DAST_ACTIVE_TIMEOUT_SECONDS", "99999")
-    assert _dast_active_timeout_seconds() == 14400
+    assert _dast_active_timeout_seconds() == 4200
 
 
 def test_dast_active_timeout_rejects_non_integer_configuration(monkeypatch):
