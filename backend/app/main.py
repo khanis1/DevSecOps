@@ -561,7 +561,7 @@ def _execute_dast_job(job_id: int, payload: dict):
     update_job(job_id, "running")
     try:
         request = DastScanRequest.model_validate(payload)
-        result = run_zap_baseline(request.target_url, active=request.mode == "active", ajax_spider=request.ajax_spider)
+        result = run_zap_baseline(request.target_url, active=request.mode == "active", ajax_spider=request.ajax_spider, progress_callback=lambda message: update_job(job_id, "running", error=message))
         if result.status == "failed":
             raise RuntimeError(result.error or "DAST scanner failed.")
         serialized = [result.to_dict()]
